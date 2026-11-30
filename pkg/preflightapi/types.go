@@ -82,6 +82,11 @@ const FailedWorkspaceArtifactPath = guestcontract.FailedWorkspaceArtifactPath
 // Deprecated: use guestcontract.FailedWorkspaceArtifactRetainedMessage.
 const FailedWorkspaceArtifactRetainedMessage = guestcontract.FailedWorkspaceArtifactRetainedMessage
 
+// FailedWorkspaceCacheRetentionOutOfSpaceMessage reports that archiving a
+// failed workspace exhausted /cache. Cache-lane eviction recognizes it; the
+// raw archive error stays out of the run's diagnosis.
+const FailedWorkspaceCacheRetentionOutOfSpaceMessage = "readyci: failed to retain workspace in /cache: out of space"
+
 // Deprecated: use guestcontract.FailedWorkspaceArtifactSkippedMessage.
 const FailedWorkspaceArtifactSkippedMessage = guestcontract.FailedWorkspaceArtifactSkippedMessage
 

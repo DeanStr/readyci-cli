@@ -77,19 +77,6 @@ func collectRunEventsTail(ctx context.Context, client *api.Client, runID string,
 	return client.ListRunEventsTail(ctx, runID, tail, errorsOnly, true, includeLifecycle)
 }
 
-func collectRunEventsForFailureSummary(ctx context.Context, client *api.Client, runID string) (preflightapi.RunEventsResponse, error) {
-	resp, err := client.ListRunEvents(ctx, runID)
-	if err == nil {
-		return resp, nil
-	}
-	tail, tailErr := collectRunEventsTail(ctx, client, runID, preflightapi.MaxRunEventsTailLimit, true, false)
-	if tailErr != nil {
-		return preflightapi.RunEventsResponse{}, err
-	}
-	tail.Truncated = true
-	return tail, nil
-}
-
 func runLogEntries(events []preflightapi.RunEvent, errorsOnly bool, filters runLogFilters) []runLogEntry {
 	entries := make([]runLogEntry, 0, len(events))
 	for index, event := range events {

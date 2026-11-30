@@ -1,6 +1,7 @@
 package diagnosiscommon
 
 import (
+	"bytes"
 	"regexp"
 	"strconv"
 	"strings"
@@ -188,4 +189,100 @@ func PostRunArtifactWarning(event preflightapi.RunEvent) bool {
 	quoted := strings.TrimSuffix(strings.TrimPrefix(text, prefix), suffix)
 	_, err = strconv.Unquote(quoted)
 	return err == nil && strings.HasPrefix(quoted, `"`)
+}
+
+// WithoutPostFailureStderr drops stderr that follows the primary failure
+// marker within its command invocation: it is the wrapper's retention and
+// storage report, not output of the failed command. Stdout is a separate pipe
+// and is kept, and a requeued invocation starts unfiltered.
+func WithoutPostFailureStderr(events []preflightapi.RunEvent) []preflightapi.RunEvent {
+	kept := make([]preflightapi.RunEvent, 0, len(events))
+	afterMarker := false
+	for _, event := range events {
+		if event.Service == "" && (event.Type == preflightapi.EventRunScheduled || event.Type == preflightapi.EventVMStarting || event.Type == preflightapi.EventCommandStarted) {
+			afterMarker = false
+		}
+		if primaryCommandFailureEvent(event) {
+			afterMarker = true
+		} else if stream, log := EventStream(event); afterMarker && log && stream == "stderr" && event.Service == "" {
+			continue
+		}
+		kept = append(kept, event)
+	}
+	return kept
+}
+
+// FilesystemUsageRow reports a df data row: a usage percentage then an
+// absolute mount point. Error messages never take this shape.
+func FilesystemUsageRow(line string) bool {
+	fields := strings.Fields(line)
+	return len(fields) >= 6 && strings.HasPrefix(fields[len(fields)-1], "/") &&
+		strings.HasSuffix(fields[len(fields)-2], "%")
+}
+
+// finalCommandFailureEventsWithLogGaps adds back the invocation's log gap
+// notices that marker-based scope selection omits: they carry no scope tags,
+// but line readers need them to drop the lines a gap interrupts.
+func finalCommandFailureEventsWithLogGaps(events, scope []preflightapi.RunEvent) []preflightapi.RunEvent {
+	if len(scope) == 0 {
+		return scope
+	}
+	if _, found := primaryCommandFailureEvents(events); !found {
+		return scope // the contiguous fallback scope already keeps its gaps
+	}
+	first := scope[0]
+	start, end, _ := commandInvocation(events)
+	kept := make([]preflightapi.RunEvent, 0, len(scope))
+	for _, event := range events[start:end] {
+		if event.Type == preflightapi.EventLogTruncated ||
+			event.Service == "" && event.RunID == first.RunID && event.Phase == first.Phase && event.Step == first.Step {
+			kept = append(kept, event)
+		}
+	}
+	return kept
+}
+
+// WithoutClippedLineStarts blanks the line each output stream begins with in
+// scope, a final command failure scope taken from events, when events are a
+// clipped tail that lost the invocation's start: that line may be the suffix
+// of a longer one, such as a path. A blanked line keeps its newline, so the
+// lines after it keep their numbers.
+func WithoutClippedLineStarts(events, scope []preflightapi.RunEvent, clipped bool) []preflightapi.RunEvent {
+	if invocationStart, _, _ := commandInvocation(events); !clipped || invocationStart != 0 {
+		return scope
+	}
+	type source struct{ run, stream, service string }
+	type tags struct{ phase, step string }
+	synced := make(map[source]bool)
+	seen := make(map[source]tags)
+	trimmed := append([]preflightapi.RunEvent(nil), scope...)
+	for index, event := range trimmed {
+		stream, log := EventStream(event)
+		key := source{event.RunID, stream, event.Service}
+		if !log || event.Message != "" {
+			continue
+		}
+		// A phase or step marker ends the stream's line, so a retained tag
+		// change starts the next scope intact.
+		current := tags{event.Phase, event.Step}
+		if previous, ok := seen[key]; ok && previous != current {
+			synced[key] = true
+		}
+		seen[key] = current
+		if synced[key] {
+			continue
+		}
+		data, err := event.DataBytes()
+		if err != nil {
+			continue
+		}
+		newline := bytes.IndexByte(data, '\n')
+		if newline < 0 {
+			trimmed[index].Data, trimmed[index].DataBase64 = "", ""
+			continue
+		}
+		trimmed[index].Data, trimmed[index].DataBase64 = string(data[newline:]), ""
+		synced[key] = true
+	}
+	return trimmed
 }

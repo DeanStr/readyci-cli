@@ -85,6 +85,15 @@ func localSyncTooLargeFailureText(lower string) bool {
 		localDiagnosisHTTP413Pattern.MatchString(lower)
 }
 
+// localPreparationGoCompileErrorAnalysis reports a Go compiler diagnostic in
+// a preparation command as a code failure summarized by its record, without a
+// primary file, like the hosted diagnosis.
+func localPreparationGoCompileErrorAnalysis(kind string, evidence []preflightapi.RunFailureEvidence, record string) preflightapi.RunFailureAnalysis {
+	analysis := localFailureAnalysis(kind, 0.55, localDefaultSummary(kind), record)
+	analysis.Evidence = evidence
+	return analysis
+}
+
 func localPreparationRepositoryFailure(kind, observed, lower, primaryFile string) bool {
 	switch kind {
 	case preflightapi.ClassificationTestFailed:
@@ -194,6 +203,7 @@ func localLowSignalEvidenceText(text string) bool {
 		strings.Contains(lower, "deprecated package") ||
 		strings.HasPrefix(lower, "readyci: retained failed workspace") ||
 		strings.HasPrefix(lower, "readyci: retained failed workspace artifact") ||
+		strings.HasPrefix(lower, "readyci: failed to retain workspace") ||
 		strings.HasPrefix(lower, "readyci: cache filesystem usage") ||
 		strings.HasPrefix(lower, "readyci: cache top-level usage") ||
 		(strings.HasPrefix(lower, "filesystem ") && strings.Contains(lower, "mounted on")) ||

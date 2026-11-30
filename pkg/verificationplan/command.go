@@ -111,20 +111,20 @@ func buildCommand(phases commandPhases, cachePaths, cacheKeyFiles []string, keep
 		script.WriteString(envScript)
 	}
 	if len(phases.Prepare) > 0 {
-		writeCommandFunction(&script, "__preflight_prepare", phases.Prepare, cacheScript != "")
+		writeCommandFunction(&script, "__preflight_prepare", phases.Prepare, cacheScript != "", "prepare")
 	}
 	if len(phases.Steps) > 0 {
 		for index, step := range phases.Steps {
 			writeStepFunction(&script, fmt.Sprintf("__preflight_step_%d", index), step)
 		}
 	} else {
-		writeCommandFunction(&script, "__preflight_command", []string{phases.Command}, cacheScript != "")
+		writeCommandFunction(&script, "__preflight_command", []string{phases.Command}, cacheScript != "", "")
 	}
 	if len(phases.Post) > 0 {
-		writeCommandFunction(&script, "__preflight_post", phases.Post, cacheScript != "")
+		writeCommandFunction(&script, "__preflight_post", phases.Post, cacheScript != "", "")
 	}
 	if len(phases.Always) > 0 {
-		writeCommandFunction(&script, "__preflight_always", phases.Always, cacheScript != "")
+		writeCommandFunction(&script, "__preflight_always", phases.Always, cacheScript != "", "")
 	}
 	script.WriteString("__preflight_run_phases() {\n")
 	if len(phases.Prepare) > 0 {
@@ -245,10 +245,17 @@ func writeRemoteLogPhaseMarkerFunction(script *strings.Builder) {
 	script.WriteString(CommandFailureScopeLogFunction)
 }
 
-func writeCommandFunction(script *strings.Builder, label string, commands []string, publishCache bool) {
+// writeCommandFunction runs commands in order, stopping at the first that
+// fails. With entryStep, each command logs under its own step, entryStep-N
+// (from 1), so a failure scope holds only the failing command's output, not
+// an earlier command's tolerated errors.
+func writeCommandFunction(script *strings.Builder, label string, commands []string, publishCache bool, entryStep string) {
 	script.WriteString(label)
 	script.WriteString("() {\n")
-	for _, command := range commands {
+	for index, command := range commands {
+		if entryStep != "" {
+			fmt.Fprintf(script, "  __readyci_log_step %s-%d\n", entryStep, index+1)
+		}
 		script.WriteString(command)
 		script.WriteString("\n")
 		script.WriteString("  __preflight_phase_status=$?\n")

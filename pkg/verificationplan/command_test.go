@@ -34,9 +34,10 @@ func TestBuildRemoteCommandAddsCacheAndFailedRetention(t *testing.T) {
 		"--exclude '*/.git/*'",
 		"if [ $__preflight_status -eq 0 ]; then",
 		"__preflight_cache_tmp=\"$__preflight_dest/workspace.tar.gz.tmp\"",
-		"-czf \"$__preflight_cache_tmp\"",
+		"__preflight_retain_archive \"$__preflight_cache_tmp\" \"$__preflight_dest/workspace.tar.gz\"",
 		"__preflight_dest=\"/cache/failed-runs/$__preflight_run_id\"",
 		"skipped failed workspace cache retention because /cache has less than 1 GiB available",
+		preflightapi.FailedWorkspaceCacheRetentionOutOfSpaceMessage,
 		"skipped failed workspace artifact because the workspace filesystem has less than 1 GiB available",
 		"exit $__preflight_status",
 	} {
@@ -580,5 +581,24 @@ func TestBuildRemoteCommandRunsPrepareAndCommandInSameShell(t *testing.T) {
 	}
 	if got := string(data); got != "prepared:nested" {
 		t.Fatalf("phase log = %q, want prepared:nested", got)
+	}
+}
+
+// Each prepare entry logs under its own step, and preparation stops at the
+// first entry that fails, so a failure scope holds only that entry's output.
+func TestPrepareEntriesLogAsSteps(t *testing.T) {
+	script, err := CommandForRunSpec(RunSpec{PrepareCommands: []string{"echo first", "echo second; exit 3", "echo third"}, Command: "echo command"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command("/bin/bash", "-c", script).Output()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 {
+		t.Fatalf("exit=%v, want 3", err)
+	}
+	const want = "\x1eREADYCI_PHASE:prepare\x1e\n\x1eREADYCI_STEP:\x1e\n" +
+		"\x1eREADYCI_STEP:prepare-1\x1e\nfirst\n\x1eREADYCI_STEP:prepare-2\x1e\nsecond\n"
+	if got := string(output); !strings.Contains(got, want) || strings.Contains(got, "third") || strings.Contains(got, "command\n") {
+		t.Fatalf("stdout=%q, want each entry under its own step up to the failure:\n%q", got, want)
 	}
 }

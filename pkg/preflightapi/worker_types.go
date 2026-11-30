@@ -178,6 +178,7 @@ type AdminWorkerSummary struct {
 	CandidateSince          *time.Time                                `json:"candidate_since,omitempty"`
 	PromotedAt              *time.Time                                `json:"promoted_at,omitempty"`
 	AcceptanceRunID         string                                    `json:"acceptance_run_id,omitempty"`
+	DockerAcceptanceRunID   string                                    `json:"docker_acceptance_run_id,omitempty"`
 	LastSeenAt              *time.Time                                `json:"last_seen_at,omitempty"`
 	LastClaimedAt           *time.Time                                `json:"last_claimed_at,omitempty"`
 	CreatedAt               time.Time                                 `json:"created_at"`
@@ -209,12 +210,15 @@ type AdminStageWorkerRequest struct {
 }
 
 type AdminPromoteWorkerRequest struct {
-	CandidateSHA           string `json:"candidate_sha"`
-	Version                string `json:"version"`
-	RuntimeManifestDigest  string `json:"runtime_manifest_digest"`
-	ApprovedRuntimeDigest  string `json:"approved_runtime_digest"`
-	WorkerReleaseDigest    string `json:"worker_release_digest"`
-	AcceptanceRunID        string `json:"acceptance_run_id"`
+	CandidateSHA          string `json:"candidate_sha"`
+	Version               string `json:"version"`
+	RuntimeManifestDigest string `json:"runtime_manifest_digest"`
+	ApprovedRuntimeDigest string `json:"approved_runtime_digest"`
+	WorkerReleaseDigest   string `json:"worker_release_digest"`
+	AcceptanceRunID       string `json:"acceptance_run_id"`
+	// DockerAcceptanceRunID is the Docker acceptance run the release gate
+	// validated, required exactly when the worker supports Docker.
+	DockerAcceptanceRunID  string `json:"docker_acceptance_run_id,omitempty"`
 	MinimumProductionSlots int    `json:"minimum_production_slots,omitempty"`
 }
 

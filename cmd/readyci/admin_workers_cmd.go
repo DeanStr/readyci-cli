@@ -100,22 +100,23 @@ func adminWorkersPromoteReleaseCommand(args []string) error {
 	approvedRuntime := fs.String("approved-runtime", "", "exact approved runtime descriptor SHA-256")
 	workerRelease := fs.String("worker-release", "", "exact canonical worker release digest")
 	acceptanceRun := fs.String("acceptance-run", "", "successful candidate acceptance run ID")
+	dockerAcceptanceRun := fs.String("docker-acceptance-run", "", "successful Docker acceptance run ID from the same attempt; required for a Docker-capable worker")
 	minimumSlots := fs.Int("minimum-production-slots", 2, "minimum fresh production slots that must remain in the worker's region")
 	if err := fs.Parse(args); err != nil {
 		return cliConfigError(err.Error(), err)
 	}
 	if fs.NArg() != 1 || *candidateSHA == "" || *version == "" || *runtimeManifest == "" || *approvedRuntime == "" || *workerRelease == "" || *acceptanceRun == "" {
-		return cliConfigError("usage: readyci admin workers promote-release --candidate-sha SHA --version VERSION --runtime-manifest SHA256 --approved-runtime SHA256 --worker-release sha256:DIGEST --acceptance-run RUN_ID [--minimum-production-slots N] WORKER_ID", nil)
+		return cliConfigError("usage: readyci admin workers promote-release --candidate-sha SHA --version VERSION --runtime-manifest SHA256 --approved-runtime SHA256 --worker-release sha256:DIGEST --acceptance-run RUN_ID [--docker-acceptance-run RUN_ID] [--minimum-production-slots N] WORKER_ID", nil)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
 	resp, err := api.NewClient(*apiURL, api.WithToken(*adminToken)).AdminPromoteWorkerRelease(ctx, fs.Arg(0), preflightapi.AdminPromoteWorkerRequest{
-		CandidateSHA: *candidateSHA, Version: *version, RuntimeManifestDigest: *runtimeManifest, ApprovedRuntimeDigest: *approvedRuntime, WorkerReleaseDigest: *workerRelease, AcceptanceRunID: *acceptanceRun, MinimumProductionSlots: *minimumSlots,
+		CandidateSHA: *candidateSHA, Version: *version, RuntimeManifestDigest: *runtimeManifest, ApprovedRuntimeDigest: *approvedRuntime, WorkerReleaseDigest: *workerRelease, AcceptanceRunID: *acceptanceRun, DockerAcceptanceRunID: *dockerAcceptanceRun, MinimumProductionSlots: *minimumSlots,
 	})
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s release_state=%s acceptance_run_id=%s draining=%t remaining_production_slots=%d\n", resp.Worker.ID, resp.Worker.ReleaseState, resp.Worker.AcceptanceRunID, resp.Worker.Draining, resp.RemainingProductionSlots)
+	fmt.Printf("%s release_state=%s acceptance_run_id=%s docker_acceptance_run_id=%s draining=%t remaining_production_slots=%d\n", resp.Worker.ID, resp.Worker.ReleaseState, resp.Worker.AcceptanceRunID, resp.Worker.DockerAcceptanceRunID, resp.Worker.Draining, resp.RemainingProductionSlots)
 	return nil
 }
 

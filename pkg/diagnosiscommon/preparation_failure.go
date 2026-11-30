@@ -18,7 +18,17 @@ type PreparationFailure struct {
 	Evidence            []preflightapi.RunFailureEvidence
 	DownloadFailure     bool
 	ReachabilityFailure bool
-	Output              string
+	// NoDiagnostic means the wrapper's failure marker proves preparation
+	// failed but no output line names the error. Evidence then cites the last
+	// line the command printed, if any, and the marker.
+	NoDiagnostic bool
+	// Output is the failed command's own output. StorageReport keeps only the
+	// filesystem usage rows from the wrapper's later report, which may
+	// corroborate a storage failure but cannot name or classify one;
+	// StorageEvidence cites those rows.
+	Output          string
+	StorageReport   string
+	StorageEvidence []preflightapi.RunFailureEvidence
 }
 
 // PreparationFailureFromEvents requires a nonzero exit and the final actual
@@ -26,6 +36,8 @@ type PreparationFailure struct {
 // preparation warning cannot establish this fact. Download evidence must be an
 // emitted fetch operation plus HTTP/transport failure, without hostname rules.
 // Inspection is bounded and fragments never cross streams or damaged bytes.
+// Stderr after the primary failure marker is the wrapper's own retention and
+// storage reporting: only its filesystem usage rows reach StorageReport.
 func PreparationFailureFromEvents(events []preflightapi.RunEvent, exitCode *int) *PreparationFailure {
 	if exitCode == nil || *exitCode == 0 {
 		return nil
@@ -34,11 +46,24 @@ func PreparationFailureFromEvents(events []preflightapi.RunEvent, exitCode *int)
 	if exit != nil && (exit.ExitCode == nil || *exit.ExitCode != *exitCode) {
 		return nil
 	}
+	// The storage report needs the invocation's log gaps, which the selected
+	// scope omits.
+	invocationStart, invocationEnd, _ := commandInvocation(events)
+	invocation := events[invocationStart:invocationEnd]
 	events = FinalCommandFailureEvents(events)
 	if len(events) == 0 || events[0].Phase != "prepare" {
 		return nil
 	}
 	failure := &PreparationFailure{}
+	// Find the marker before the bounded output scan, which can stop early.
+	var failureMarker, lastCommandLine preflightapi.RunFailureEvidence
+	for index, event := range events {
+		// Finish is authoritative: a marker with another exit code, such as
+		// one written before the wrapper was killed, cannot explain the run.
+		if primaryCommandFailureEvent(event) && *event.ExitCode == *exitCode {
+			failureMarker = preflightapi.RunFailureEvidence{EventID: event.ID, Seq: EventSequence(event, index), Stream: "stderr", Text: preflightapi.CommandFailureScopeMessage}
+		}
+	}
 	var output strings.Builder
 	type lineState struct {
 		text, previous string
@@ -48,17 +73,23 @@ func PreparationFailureFromEvents(events []preflightapi.RunEvent, exitCode *int)
 	pending := map[string]lineState{}
 	var order []string
 	var lastDiagnostic preflightapi.RunFailureEvidence
+	scanCut := false
 	var download preflightapi.RunFailureEvidence
+	afterFailureMarker := false
 	inspect := func(text string, previous string, where preflightapi.RunFailureEvidence) {
 		text = strings.TrimSpace(stripANSISGR(text))
 		if text == "" || DefiniteTestNonFailureLine(text) {
 			return
 		}
+		if afterFailureMarker && where.Stream == "stderr" {
+			return
+		}
 		output.WriteString(text)
 		output.WriteByte('\n')
 		where.Text = textlimit.PrefixUTF8WithinBytes(text, 500)
+		lastCommandLine = where
 		lower := strings.ToLower(text)
-		if ContainsAny(lower, "error", "failed", "cannot", "not found", "no such file", "unavailable", "denied", "missing") {
+		if ContainsAny(lower, "error", "failed", "cannot", "not found", "no such file", "unavailable", "denied", "missing", "no space left", "quota exceeded") {
 			lastDiagnostic = where
 		}
 		window := previous + "\n" + text
@@ -72,6 +103,8 @@ func PreparationFailureFromEvents(events []preflightapi.RunEvent, exitCode *int)
 	}
 	finish := func() *PreparationFailure {
 		failure.Output = output.String()
+		// A separate pass keeps the rows when verbose output ends the scan.
+		failure.StorageReport, failure.StorageEvidence = postFailureStorageRows(invocation, events[0], 1<<20)
 		if download.Text != "" {
 			failure.DownloadFailure = true
 			failure.Diagnostic = textlimit.PrefixUTF8WithinBytes(download.Text, 180)
@@ -79,15 +112,39 @@ func PreparationFailureFromEvents(events []preflightapi.RunEvent, exitCode *int)
 		} else if lastDiagnostic.Text != "" {
 			failure.Diagnostic = textlimit.PrefixUTF8WithinBytes(lastDiagnostic.Text, 180)
 			failure.Evidence = []preflightapi.RunFailureEvidence{lastDiagnostic}
+		} else if failureMarker.Text != "" {
+			// The last printed line is evidence, not the diagnosis: it may be
+			// an earlier success message from the same preparation scope. A
+			// scan that stopped at its limit never saw that line, so only the
+			// marker is cited.
+			failure.NoDiagnostic = true
+			if lastCommandLine.Text != "" && !scanCut {
+				failure.Evidence = append(failure.Evidence, lastCommandLine)
+			}
+			failure.Evidence = append(failure.Evidence, failureMarker)
 		} else {
-			// An earlier successful preparation message does not establish
-			// where a later silent command failed in an incomplete log stream.
+			// Without the marker, an earlier successful preparation message
+			// does not establish where a later silent command failed in an
+			// incomplete log stream.
 			return nil
 		}
 		return failure
 	}
 	remaining := 1 << 20
 	for index, event := range events {
+		if primaryCommandFailureEvent(event) {
+			// The wrapper writes this marker to the command's stderr once the
+			// failed command exits, so the command's own stderr precedes it.
+			// Stdout is a separate pipe whose last lines can still follow.
+			if line, known := pending["stderr"]; known && !afterFailureMarker {
+				if !line.discard && line.text != "" {
+					inspect(line.text, line.previous, line.where)
+				}
+				pending["stderr"] = lineState{}
+			}
+			afterFailureMarker = true
+			continue
+		}
 		stream, log := EventStream(event)
 		if !log || event.Service != "" || PostRunArtifactWarning(event) {
 			continue
@@ -98,6 +155,7 @@ func PreparationFailureFromEvents(events []preflightapi.RunEvent, exitCode *int)
 		}
 		// Avoid decoding unbounded base64 merely to discover the inspection cap.
 		if len(event.DataBase64) > (remaining+2)/3*4 {
+			scanCut = true
 			return finish()
 		}
 		data, err := event.DataBytes()
@@ -106,6 +164,7 @@ func PreparationFailureFromEvents(events []preflightapi.RunEvent, exitCode *int)
 			continue
 		}
 		if len(data) > remaining {
+			scanCut = true
 			return finish()
 		}
 		remaining -= len(data)
@@ -140,4 +199,128 @@ func PreparationFailureFromEvents(events []preflightapi.RunEvent, exitCode *int)
 		}
 	}
 	return finish()
+}
+
+// postFailureStorageRows returns the df data rows in the scope's stderr after
+// its failure marker, reading at most limit bytes of that report and, under a
+// separate budget, other steps' stderr for the worker's report, so verbose
+// cleanup cannot crowd the report out. A log gap
+// can cut a row, so the row it interrupts is dropped; after a gap the worker
+// may drop more chunks unmarked, so no row is joined across events.
+func postFailureStorageRows(events []preflightapi.RunEvent, scope preflightapi.RunEvent, limit int) (string, []preflightapi.RunFailureEvidence) {
+	// The /cache rows support a cache storage diagnosis; the worker reports
+	// workspace and scratch rows before them, so they are cited first.
+	const maxEvidenceRows = 4
+	var rows strings.Builder
+	var cacheEvidence, otherEvidence []preflightapi.RunFailureEvidence
+	var where preflightapi.RunFailureEvidence
+	pendingInScope, workerReport := false, false
+	keep := func(line string, inScope bool) {
+		line = strings.TrimSpace(stripANSISGR(line))
+		switch {
+		case strings.HasPrefix(line, "readyci: ") && strings.Contains(line, "filesystem usage after command failed"):
+			workerReport = true
+			return
+		case strings.HasPrefix(line, "Filesystem "):
+			return
+		case !FilesystemUsageRow(line):
+			workerReport = false
+			return
+		case !inScope && !workerReport:
+			return
+		}
+		rows.WriteString(line)
+		rows.WriteByte('\n')
+		where.Text = textlimit.PrefixUTF8WithinBytes(line, 500)
+		fields := strings.Fields(line)
+		if mount := fields[len(fields)-1]; mount == "/cache" || strings.HasPrefix(mount, "/cache/") {
+			if len(cacheEvidence) < maxEvidenceRows {
+				cacheEvidence = append(cacheEvidence, where)
+			}
+		} else if len(otherEvidence) < maxEvidenceRows {
+			otherEvidence = append(otherEvidence, where)
+		}
+	}
+	// Rows come from the failed scope's own stderr after its marker, and from
+	// the worker's report after the command exits, which inherits the tags of
+	// whatever step ran last, such as an always step. Other steps' output
+	// cannot corroborate the failure.
+	pending, discard, afterMarker, gap := "", false, false, false
+	lastTags := scope.Phase + "\x00" + scope.Step
+	// Other steps' output is read only to find the worker's report.
+	otherLimit := 16 << 20
+	for index, event := range events {
+		if event.Type == preflightapi.EventLogTruncated {
+			pending, discard, gap = "", true, true
+			continue
+		}
+		if event.Service != "" || event.RunID != scope.RunID {
+			continue
+		}
+		inScope := event.Phase == scope.Phase && event.Step == scope.Step
+		if inScope && primaryCommandFailureEvent(event) {
+			// The marker ends the line before it; its report starts fresh.
+			pending, discard, afterMarker = "", false, true
+			continue
+		}
+		stream, log := EventStream(event)
+		if !afterMarker || !log || stream != "stderr" {
+			continue
+		}
+		if tags := event.Phase + "\x00" + event.Step; tags != lastTags {
+			// Scope markers end stderr lines, so a row never spans two of its
+			// scopes: a fragment left by the previous scope lost its end, and
+			// the worker's report starts within one scope. Stdout carries its
+			// own tags and cannot interrupt a stderr row.
+			if pending != "" {
+				pending, discard = "", false
+			}
+			workerReport, lastTags = false, tags
+		}
+		budget := &limit
+		if !inScope {
+			budget = &otherLimit
+		}
+		if len(event.DataBase64) > (*budget+2)/3*4 {
+			// Skipped bytes end the line they interrupt.
+			pending, discard = "", true
+			continue
+		}
+		data, err := event.DataBytes()
+		if err != nil {
+			continue
+		}
+		if len(data) > *budget {
+			pending, discard = "", true
+			continue
+		}
+		*budget -= len(data)
+		chunk := string(data)
+		for line := 1; ; line++ {
+			if pending == "" && !discard {
+				where = preflightapi.RunFailureEvidence{EventID: event.ID, Seq: EventSequence(event, index), Stream: stream, Line: line}
+				pendingInScope = inScope
+			}
+			newline := strings.IndexByte(chunk, '\n')
+			if newline < 0 {
+				break
+			}
+			if !discard {
+				keep(pending+chunk[:newline], pendingInScope)
+			}
+			pending, discard, chunk = "", false, chunk[newline+1:]
+		}
+		// df rows are short: drop an overlong line through its newline
+		// rather than copying a growing prefix for every event.
+		if !discard && (gap && chunk != "" || len(pending)+len(chunk) > 8192) {
+			pending, discard = "", true
+		} else if !discard {
+			pending += chunk
+		}
+	}
+	if !discard {
+		keep(pending, pendingInScope)
+	}
+	evidence := append(cacheEvidence, otherEvidence...)
+	return rows.String(), evidence[:min(len(evidence), maxEvidenceRows)]
 }

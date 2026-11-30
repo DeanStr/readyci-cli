@@ -1,7 +1,6 @@
 package verificationplan
 
 import (
-	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -171,29 +170,22 @@ func TestCachePathLimitCountsDistinctPathsAndAdmitsTheLargestThatFits(t *testing
 	}
 }
 
-func TestRenderCommandSourceWithinStopsBeforeRenderingTooMuch(t *testing.T) {
-	// The bound must never exceed what actually renders, or a matching
-	// command could be refused.
-	for count := 0; count <= MaxCachePaths; count++ {
-		source := preflightapi.RunCommandSource{Command: "true", CachePaths: manyCachePaths(count)}
-		if count == 0 {
-			source.KeepFailed = true
-		}
-		rendered, err := RenderCommandSource(source)
+func TestCachePathWrapperGrowsLinearly(t *testing.T) {
+	// Overlap checks loop at runtime; unrolled pairs made 64 paths render
+	// about 950 KB, nearly a whole 1 MiB request for one run.
+	sizes := map[int]int{}
+	for _, count := range []int{16, 32, MaxCachePaths} {
+		rendered, err := RenderCommandSource(preflightapi.RunCommandSource{Command: "true", CachePaths: manyCachePaths(count)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bound := cacheOverlapChecksMinBytes(count); bound > len(rendered) {
-			t.Fatalf("%d paths: bound %d exceeds rendered %d", count, bound, len(rendered))
-		}
-		if got, err := RenderCommandSourceWithin(source, len(rendered)); err != nil || got != rendered {
-			t.Fatalf("%d paths within its own size: err %v", count, err)
-		}
+		sizes[count] = len(rendered)
 	}
-	// A compact source near the cap would render about 1 MiB; against a short
-	// submitted command it is refused before rendering.
-	if _, err := RenderCommandSourceWithin(preflightapi.RunCommandSource{Command: "true", CachePaths: manyCachePaths(MaxCachePaths)}, 4096); !errors.Is(err, ErrCommandSourceExceedsLimit) {
-		t.Fatalf("oversized source = %v, want ErrCommandSourceExceedsLimit", err)
+	if sizes[MaxCachePaths] > 128<<10 {
+		t.Fatalf("%d cache paths render %d bytes, want at most 128 KiB", MaxCachePaths, sizes[MaxCachePaths])
+	}
+	if early, late := sizes[32]-sizes[16], sizes[MaxCachePaths]-sizes[32]; late > 2*early+early/4 {
+		t.Fatalf("wrapper grows faster than linearly: +%d bytes for paths 17-32, +%d for 33-64", early, late)
 	}
 }
 
@@ -266,10 +258,6 @@ func TestServiceRenderingMatchesPlanningForPathsThatNormalizeOnce(t *testing.T) 
 	rendered, err := RenderCommandSource(*run.CommandSource)
 	if err != nil || rendered != run.Command {
 		t.Fatalf("service rendering differs from planning (err %v)", err)
-	}
-	within, err := RenderCommandSourceWithin(*run.CommandSource, len(run.Command))
-	if err != nil || within != run.Command {
-		t.Fatalf("bounded service rendering differs from planning (err %v)", err)
 	}
 }
 

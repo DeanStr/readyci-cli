@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -269,65 +268,39 @@ func TestRunsLogsSummaryPrioritizesDiagnosticEvidence(t *testing.T) {
 	}
 }
 
-func TestRunsLogsSummaryFallsBackToDiagnosticTail(t *testing.T) {
+// The summary diagnoses the full log: a failed fetch is reported, not
+// replaced by an errors-only tail whose lines may be cut.
+func TestRunsLogsSummaryReportsEventFetchFailure(t *testing.T) {
 	t.Setenv("READYCI_API_TOKEN", "")
 
 	exitCode := 1
-	sawFallbackTail := false
+	sawTail := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/runs/run_big":
 			writeCLITestJSON(w, http.StatusOK, preflightapi.RunDetail{
-				Summary: preflightapi.RunSummary{
-					RunID:          "run_big",
-					Status:         preflightapi.StatusFailed,
-					ExitCode:       &exitCode,
-					Classification: preflightapi.ClassificationDependencySetupFailed,
-					FailureSummary: "Missing Python dependency: hypothesis.",
-				},
-				Spec: preflightapi.RunSpec{
-					RunID:   "run_big",
-					Command: "pytest -q",
-				},
+				Summary: preflightapi.RunSummary{RunID: "run_big", Status: preflightapi.StatusFailed, ExitCode: &exitCode},
+				Spec:    preflightapi.RunSpec{RunID: "run_big", Command: "pytest -q"},
 			})
 		case "/v1/runs/run_big/events":
-			if r.URL.Query().Get("tail") == strconv.Itoa(preflightapi.MaxRunEventsTailLimit) && r.URL.Query().Get("errors_only") == "true" && r.URL.Query().Get("logs_only") == "true" {
-				sawFallbackTail = true
-				writeCLITestJSON(w, http.StatusOK, preflightapi.RunEventsResponse{
-					RunID: "run_big",
-					Events: []preflightapi.RunEvent{{
-						ID:   20,
-						Type: preflightapi.EventStdout,
-						Data: "E   ModuleNotFoundError: No module named 'hypothesis'\n",
-					}},
-				})
-				return
+			if r.URL.Query().Get("tail") != "" {
+				sawTail = true
 			}
-			http.Error(w, "response too large", http.StatusInternalServerError)
+			http.Error(w, "temporarily unavailable", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
 
-	output, err := captureStdoutForCLITest(t, func() error {
+	_, err := captureStdoutForCLITest(t, func() error {
 		return runsLogsCommand([]string{"--api-url", server.URL, "--token", "pfl_logs", "--summary", "--json", "run_big"})
 	})
-	if err != nil {
-		t.Fatalf("runs logs --summary fallback: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "temporarily unavailable") {
+		t.Fatalf("runs logs --summary error = %v, want the event fetch failure", err)
 	}
-	if !sawFallbackTail {
-		t.Fatal("summary did not fall back to diagnostic tail after full event collection failed")
-	}
-	var report runLogsFailureSummaryReport
-	if err := json.Unmarshal([]byte(output), &report); err != nil {
-		t.Fatalf("decode summary json: %v\n%s", err, output)
-	}
-	if !report.Truncated {
-		t.Fatalf("summary report truncated = false, want true after tail fallback: %+v", report)
-	}
-	if len(report.Evidence) == 0 || !strings.Contains(report.Evidence[0].Text, "hypothesis") {
-		t.Fatalf("fallback summary evidence = %+v, want missing module evidence", report.Evidence)
+	if sawTail {
+		t.Fatal("summary fell back to an errors-only tail")
 	}
 }
 

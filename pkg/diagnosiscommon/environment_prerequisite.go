@@ -25,6 +25,8 @@ type EnvironmentPrerequisiteFailure struct {
 	Summary            string
 	Evidence           preflightapi.RunFailureEvidence
 	SupportingEvidence []preflightapi.RunFailureEvidence
+	// Variable names the missing environment variable, when one is reported.
+	Variable string
 }
 
 // MergeEvidence keeps the prerequisite and its corroboration ahead of ordinary

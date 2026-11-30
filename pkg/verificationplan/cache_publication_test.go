@@ -313,6 +313,45 @@ func TestCachePublicationRejectsForeignBackingSymlink(t *testing.T) {
 	}
 }
 
+func TestCachePublicationChecksEveryEarlierMappingForOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		paths   []string
+		overlap bool
+	}{
+		{"nested with the first of three", []string{"packages", "other", "packages/nested"}, true},
+		{"parent after two children", []string{"apps/web", "other", "apps"}, true},
+		{"absolute alias in the middle", []string{"other", "packages", "<abs>/packages", "last"}, true},
+		{"shared name prefix is not nesting", []string{"pkg", "pkg-extra", "pkgs/one", "other"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			paths := append([]string(nil), tc.paths...)
+			for index, value := range paths {
+				paths[index] = strings.Replace(value, "<abs>", filepath.ToSlash(workspace), 1)
+			}
+			spec := RunSpec{Command: "printf ran > invoked", CachePaths: paths}
+			if _, err := CommandForRunSpec(spec); err != nil {
+				if tc.overlap {
+					return // Rejected at compilation, before any runtime check.
+				}
+				t.Fatal(err)
+			}
+			output, code := runCachePublication(t, t.TempDir(), workspace, spec)
+			_, statErr := os.Lstat(filepath.Join(workspace, "invoked"))
+			if tc.overlap {
+				if code == 0 || !strings.Contains(string(output), "overlapping mappings") || !os.IsNotExist(statErr) {
+					t.Fatalf("overlap not rejected before the command (exit %d): %s", code, output)
+				}
+				return
+			}
+			if code != 0 || statErr != nil {
+				t.Fatalf("distinct mappings rejected (exit %d, %v): %s", code, statErr, output)
+			}
+		})
+	}
+}
+
 func TestCachePublicationRejectsOverlappingMappingsBeforeMutation(t *testing.T) {
 	for _, name := range []string{"parent-first", "child-first", "absolute-alias"} {
 		t.Run(name, func(t *testing.T) {

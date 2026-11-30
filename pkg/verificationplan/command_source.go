@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
@@ -74,31 +73,15 @@ func ValidateSecretCommandSource(name string, run RunSpec) error {
 	return nil
 }
 
-// ErrCommandSourceExceedsLimit reports that a source would render more bytes
-// than RenderCommandSourceWithin allows, found before rendering it.
-var ErrCommandSourceExceedsLimit = errors.New("command_source renders more than the allowed size")
-
 // RenderCommandSource renders a source exactly as a planner renders its check
 // and returns the run command. A source exists only for a command that needs a
 // wrapper; any other source is an error. The renderer normalizes each field
 // itself, as SecretCommandSourceHash does, so sources that hash alike render
-// alike; normalizing twice would not be idempotent for every path.
+// alike; normalizing twice would not be idempotent for every path. The script
+// grows in proportion to the source.
 func RenderCommandSource(source preflightapi.RunCommandSource) (string, error) {
-	return RenderCommandSourceWithin(source, math.MaxInt)
-}
-
-// RenderCommandSourceWithin renders like RenderCommandSource but first returns
-// ErrCommandSourceExceedsLimit when the source's cache overlap checks alone
-// would exceed limit bytes. Everything else renders in proportion to the
-// source, so a caller comparing against a submitted command spends work
-// proportional to that request.
-func RenderCommandSourceWithin(source preflightapi.RunCommandSource, limit int) (string, error) {
-	normalized, err := normalizeCommandSource(source)
-	if err != nil {
+	if _, err := normalizeCommandSource(source); err != nil {
 		return "", err
-	}
-	if cacheOverlapChecksMinBytes(len(normalized.CachePaths)) > limit {
-		return "", ErrCommandSourceExceedsLimit
 	}
 	options := runSpecForCommandSource(source)
 	if !runRequiresCommandWrapper(options) {

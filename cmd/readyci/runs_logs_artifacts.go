@@ -73,7 +73,9 @@ func runsLogsCommand(args []string) error {
 		if err != nil {
 			return err
 		}
-		resp, err := collectRunEventsForFailureSummary(ctx, client, runID)
+		// The summary diagnoses the full log; a fetch failure is reported,
+		// not replaced by a partial log whose lines may be cut.
+		resp, err := client.ListRunEvents(ctx, runID)
 		if err != nil {
 			return err
 		}

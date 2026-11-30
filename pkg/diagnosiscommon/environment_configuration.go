@@ -59,10 +59,26 @@ var (
 // a test classification whose output reports no test failure, because a failing
 // test may legitimately mention an unset variable.
 func MissingEnvironmentConfigurationFromEvents(events []preflightapi.RunEvent, exitCode *int) *EnvironmentPrerequisiteFailure {
+	return missingEnvironmentConfiguration(events, exitCode, false)
+}
+
+// MissingEnvironmentConfigurationFromIntactEvents reads only intact lines: a
+// line a log gap interrupts and the first record of a stream after a gap are
+// skipped, because a cut there can turn part of a longer name into a
+// different variable. A clipped tail's first lines are removed beforehand
+// (WithoutClippedLineStarts).
+func MissingEnvironmentConfigurationFromIntactEvents(events []preflightapi.RunEvent, exitCode *int) *EnvironmentPrerequisiteFailure {
+	return missingEnvironmentConfiguration(events, exitCode, true)
+}
+
+func missingEnvironmentConfiguration(events []preflightapi.RunEvent, exitCode *int, intact bool) *EnvironmentPrerequisiteFailure {
 	if exitCode == nil || *exitCode == 0 {
 		return nil
 	}
 	scope := FinalCommandFailureEvents(events)
+	if intact {
+		scope = finalCommandFailureEventsWithLogGaps(events, scope)
+	}
 	var direct *EnvironmentPrerequisiteFailure
 	type keyErrorCandidate struct {
 		name     string
@@ -72,8 +88,14 @@ func MissingEnvironmentConfigurationFromEvents(events []preflightapi.RunEvent, e
 	environLookupFrame := false
 	environSubscripts := make(map[string]bool)
 	previous := ""
+	// The scope lies inside the final invocation. When the tail retains the
+	// boundary that began it, its lines start where the process's output did.
 	ForEachDiagnosticLine(scope, func(record DiagnosticLine) {
 		if direct != nil || record.Message {
+			return
+		}
+		if intact && record.StartUncertain {
+			previous = ""
 			return
 		}
 		line := strings.TrimSpace(StripDiagnosticANSI(record.Text))
@@ -136,5 +158,5 @@ func missingEnvironmentConfigurationFailure(name string, evidence preflightapi.R
 	if name != "" {
 		summary = "The test command exited before reporting any test failure: required environment variable " + name + " is not configured."
 	}
-	return &EnvironmentPrerequisiteFailure{Summary: summary, Evidence: evidence}
+	return &EnvironmentPrerequisiteFailure{Summary: summary, Evidence: evidence, Variable: name}
 }

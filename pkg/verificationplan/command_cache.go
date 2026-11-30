@@ -214,6 +214,17 @@ __preflight_report_cache_path_error() (
   fi
   return "$__preflight_status"
 )
+__preflight_check_cache_overlap() {
+  case "$1" in ''|*[!0123456789]*) return 70 ;; esac
+  eval "__preflight_overlap_source=\$__preflight_cache_source_$1 __preflight_overlap_target=\$__preflight_cache_target_$1"
+  __preflight_overlap_peer_index=0
+  while [ "$__preflight_overlap_peer_index" -lt "$1" ]; do
+    eval "__preflight_overlap_peer=\$__preflight_cache_source_$__preflight_overlap_peer_index"
+    case "$__preflight_overlap_source/" in "$__preflight_overlap_peer/"*) __preflight_report_cache_path_error 65 "overlapping mappings" "$__preflight_overlap_source" "$__preflight_overlap_target"; return $? ;; esac
+    case "$__preflight_overlap_peer/" in "$__preflight_overlap_source/"*) __preflight_report_cache_path_error 65 "overlapping mappings" "$__preflight_overlap_source" "$__preflight_overlap_target"; return $? ;; esac
+    __preflight_overlap_peer_index=$((__preflight_overlap_peer_index + 1))
+  done
+}
 __preflight_prune_failed_run_cache() {
   if ! __preflight_cache_attached || [ ! -d /cache/failed-runs ]; then
     return 0
@@ -301,9 +312,10 @@ __preflight_setup_cache_paths() {
 	}
 	for index := range paths {
 		fmt.Fprintf(&script, "  __preflight_cache_validate_mapping \"$__preflight_cache_source_%d\" \"$__preflight_cache_target_%d\" || { __preflight_report_cache_path_error \"$?\" \"mapping validation\" \"$__preflight_cache_source_%d\" \"$__preflight_cache_target_%d\"; return $?; }\n", index, index, index, index)
-		for other := 0; other < index; other++ {
-			fmt.Fprintf(&script, cacheOverlapCheckFormat, index, other, index, index)
-			fmt.Fprintf(&script, cacheOverlapCheckFormat, other, index, index, index)
+		// Compare with every earlier mapping in a runtime loop: unrolling the
+		// pairs here would make the script grow with the square of the paths.
+		if index > 0 {
+			fmt.Fprintf(&script, "  __preflight_check_cache_overlap %d || return $?\n", index)
 		}
 	}
 	script.WriteString("  __preflight_prune_failed_run_cache || return $?\n")
@@ -375,20 +387,8 @@ func normalizeCacheKeyFile(value string) (string, error) {
 	return cleaned, nil
 }
 
-// cacheOverlapCheckFormat is written twice for every pair of cache paths, the
-// only part of the wrapper that grows faster than its inputs.
-const cacheOverlapCheckFormat = "  case \"$__preflight_cache_source_%d/\" in \"$__preflight_cache_source_%d/\"*) __preflight_report_cache_path_error 65 \"overlapping mappings\" \"$__preflight_cache_source_%d\" \"$__preflight_cache_target_%d\"; return $? ;; esac\n"
-
-// cacheOverlapChecksMinBytes is a lower bound on the bytes the overlap checks
-// for paths cache paths render: each index has at least one digit.
-func cacheOverlapChecksMinBytes(paths int) int {
-	pairs := paths * (paths - 1) / 2
-	return pairs * 2 * len(fmt.Sprintf(cacheOverlapCheckFormat, 0, 0, 0, 0))
-}
-
-// MaxCachePaths bounds the distinct cache paths a run may link. The wrapper
-// checks every pair of paths for overlap, so its size grows with the square of
-// the count; past 64 paths it no longer fits in a 1 MiB request.
+// MaxCachePaths bounds the distinct cache paths a run may link. Setup compares
+// every pair of resolved paths for overlap at runtime.
 const MaxCachePaths = 64
 
 // NormalizeCachePaths validates and canonicalizes cache paths.

@@ -196,6 +196,52 @@ func ValidPrimaryFilePath(path string) bool {
 		net.ParseIP(strings.Trim(path, "[]")) == nil
 }
 
+// parseGoCompilerRecord parses the Go toolchain's file:line:column: message
+// record, which starts its line (vet may prefix its own). The path runs to the
+// first ".go:line:column: ". A path with whitespace must start like one, as
+// the go command prints a file name with spaces ("./entry point.go");
+// otherwise whitespace marks a prefix the toolchain did not write, such as
+// "[build] ", and the line names no reliable path. Test logs and panics carry
+// no column. It does not allocate: a regexp's pooled state is not reused under
+// the race detector, which this scan must also run with.
+func parseGoCompilerRecord(line string) (path, message string, ok bool) {
+	line = strings.TrimPrefix(line, "vet: ")
+	if line == "" || strings.IndexByte(" \t{\"'", line[0]) >= 0 {
+		return "", "", false
+	}
+	for offset := 0; ; {
+		index := strings.Index(line[offset:], ".go:")
+		if index < 0 {
+			return "", "", false
+		}
+		end := offset + index + len(".go")
+		offset = end
+		rest := line[end+1:]
+		lineDigits := leadingDigits(rest)
+		if lineDigits == 0 || lineDigits == len(rest) || rest[lineDigits] != ':' {
+			continue
+		}
+		rest = rest[lineDigits+1:]
+		columnDigits := leadingDigits(rest)
+		if columnDigits == 0 || !strings.HasPrefix(rest[columnDigits:], ": ") {
+			continue
+		}
+		path = line[:end]
+		if strings.ContainsAny(path, " \t") && !strings.HasPrefix(path, "./") && !strings.HasPrefix(path, "../") && !strings.HasPrefix(path, "/") {
+			return "", "", false
+		}
+		return path, rest[columnDigits+2:], true
+	}
+}
+
+func leadingDigits(text string) int {
+	count := 0
+	for count < len(text) && text[count] >= '0' && text[count] <= '9' {
+		count++
+	}
+	return count
+}
+
 // RepositorySourcePath accepts a workspace-relative location outside installed
 // dependency trees. Absolute paths and package-manager directories name build
 // inputs the repository does not own, such as a wheel compiled under /tmp.
@@ -207,6 +253,11 @@ func RepositorySourcePath(path string) bool {
 	for _, part := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
 		switch part {
 		case "node_modules", "site-packages", "dist-packages", ".venv", ".tox", ".nox":
+			return false
+		}
+		// The Go module cache stores each dependency at module@version, such
+		// as example.com/dep@v1.0.0, wherever GOMODCACHE points.
+		if at := strings.Index(part, "@v"); at > 0 && at+2 < len(part) && part[at+2] >= '0' && part[at+2] <= '9' {
 			return false
 		}
 	}

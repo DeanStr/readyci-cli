@@ -14,6 +14,10 @@ type DiagnosticLine struct {
 	Line       int
 	Text       string
 	Message    bool
+	// StartUncertain means the line begins where earlier bytes may be
+	// missing: after a log gap, before the stream's next newline. Its text may
+	// be the suffix of a longer line.
+	StartUncertain bool
 }
 
 // ForEachDiagnosticLine reconstructs log bytes before diagnostic filtering.
@@ -30,16 +34,21 @@ func ForEachDiagnosticLine(events []preflightapi.RunEvent, visit func(Diagnostic
 		line       int
 		started    bool
 		discard    bool
+		uncertain  bool
 	}
 	type outputState struct {
 		phase, step string
 		streams     [2]lineState
+		// unsynced streams have not yet seen a newline since missing bytes.
+		unsynced [2]bool
 	}
+	// After a gap every stream may resume mid-line until its next newline.
+	gaps := false
 	states := make(map[source]*outputState)
 	var order []*outputState
 	flushLine := func(line *lineState) {
 		if line.started && !line.discard {
-			visit(DiagnosticLine{EventIndex: line.eventIndex, Line: line.line, Text: string(line.data)})
+			visit(DiagnosticLine{EventIndex: line.eventIndex, Line: line.line, Text: string(line.data), StartUncertain: line.uncertain})
 		}
 		*line = lineState{}
 	}
@@ -62,7 +71,30 @@ func ForEachDiagnosticLine(events []preflightapi.RunEvent, visit func(Diagnostic
 	}
 	for index, event := range events {
 		if primaryCommandFailureEvent(event) {
-			continue // scope control metadata is not authored diagnostic text
+			// Scope control metadata is not authored diagnostic text, but the
+			// wrapper writes it after the failed command's stderr: it ends
+			// that command's unterminated stderr line.
+			if state := states[source{event.RunID, event.Service}]; state != nil {
+				flushLine(&state.streams[1])
+			}
+			continue
+		}
+		if event.Type == preflightapi.EventLogTruncated {
+			// Dropped chunks leave a gap, so a pending fragment does not run
+			// into the next chunk: drop it and its continuation. A stream with
+			// nothing pending may resume mid-line. The API stores no stdout or
+			// stderr after a run's first notice, so later drops on the worker
+			// leave no stored chunks to join and each notice marks every gap.
+			gaps = true
+			for _, state := range order {
+				for stream := range state.streams {
+					if line := &state.streams[stream]; line.started {
+						line.data, line.discard = nil, true
+					} else {
+						state.unsynced[stream] = true
+					}
+				}
+			}
 		}
 		switch event.Type {
 		case preflightapi.EventRunScheduled, preflightapi.EventVMStarting,
@@ -89,6 +121,7 @@ func ForEachDiagnosticLine(events []preflightapi.RunEvent, visit func(Diagnostic
 				flushAll()
 			}
 			state = &outputState{phase: event.Phase, step: event.Step}
+			state.unsynced = [2]bool{gaps, gaps}
 			states[key] = state
 			order = append(order, state)
 		} else if state.phase != event.Phase || state.step != event.Step {
@@ -109,6 +142,7 @@ func ForEachDiagnosticLine(events []preflightapi.RunEvent, visit func(Diagnostic
 		for len(data) != 0 {
 			if !line.started {
 				line.started, line.eventIndex, line.line = true, index, lineNumber
+				line.uncertain = state.unsynced[streamIndex]
 			}
 			end := bytes.IndexByte(data, '\n')
 			part := data
@@ -123,6 +157,7 @@ func ForEachDiagnosticLine(events []preflightapi.RunEvent, visit func(Diagnostic
 			if end < 0 {
 				break
 			}
+			state.unsynced[streamIndex] = false
 			flushLine(line)
 			data = data[end+1:]
 			lineNumber++

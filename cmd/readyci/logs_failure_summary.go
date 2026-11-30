@@ -37,7 +37,7 @@ func buildRunLogsFailureSummaryReport(detail preflightapi.RunDetail, events []pr
 	}
 	primaryFile := ""
 	if runLogsClassificationIsFailure(classification) {
-		primaryFile = preferredRunLogsPrimaryFile(summary.PrimaryFile, analysis.PrimaryFile, evidence)
+		primaryFile = preferredRunLogsPrimaryFile(summary.PrimaryFile, analysis.PrimaryFile)
 	}
 	agentAction := strings.TrimSpace(summary.AgentAction)
 	if agentAction == "" {
@@ -185,26 +185,23 @@ func runLogsFailureEvidenceScore(item preflightapi.RunFailureEvidence) int {
 	}
 }
 
-func preferredRunLogsPrimaryFile(summaryPrimary, analysisPrimary string, evidence []preflightapi.RunFailureEvidence) string {
-	for _, item := range evidence {
-		if runLogsProjectRelativePath(item.Path) {
-			return strings.TrimSpace(item.Path)
+// preferredRunLogsPrimaryFile takes the service's diagnosed file (ADR 0004),
+// else the file the local diagnosis attributed, when it is a repository path,
+// such as .github/workflows/ci.yml, else none: an absolute path or installed
+// dependency is no repair target, and a path that merely appears in evidence
+// can be incidental to the failure.
+func preferredRunLogsPrimaryFile(summaryPrimary, analysisPrimary string) string {
+	for _, file := range []string{summaryPrimary, analysisPrimary} {
+		if diagnosiscommon.RepositorySourcePath(file) {
+			return strings.TrimSpace(file)
 		}
 	}
-	if runLogsProjectRelativePath(analysisPrimary) {
-		return strings.TrimSpace(analysisPrimary)
-	}
-	if runLogsProjectRelativePath(summaryPrimary) {
-		return strings.TrimSpace(summaryPrimary)
-	}
-	if strings.TrimSpace(analysisPrimary) != "" {
-		return strings.TrimSpace(analysisPrimary)
-	}
-	return strings.TrimSpace(summaryPrimary)
+	return ""
 }
 
 func runLogsProjectRelativePath(path string) bool {
-	path = strings.TrimSpace(path)
+	// Go and many tools print workspace files as ./path.
+	path = strings.TrimPrefix(strings.TrimSpace(path), "./")
 	return path != "" &&
 		!strings.HasPrefix(path, "/") &&
 		!strings.HasPrefix(path, ".") &&
