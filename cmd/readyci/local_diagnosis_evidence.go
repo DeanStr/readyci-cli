@@ -88,7 +88,8 @@ func localSyncTooLargeFailureText(lower string) bool {
 // localPreparationGoCompileErrorAnalysis reports a Go compiler diagnostic in
 // a preparation command as a code failure summarized by its record, without a
 // primary file, like the hosted diagnosis.
-func localPreparationGoCompileErrorAnalysis(kind string, evidence []preflightapi.RunFailureEvidence, record string) preflightapi.RunFailureAnalysis {
+func localPreparationGoCompileErrorAnalysis(evidence []preflightapi.RunFailureEvidence, record string) preflightapi.RunFailureAnalysis {
+	kind := preflightapi.ClassificationBuildFailed
 	analysis := localFailureAnalysis(kind, 0.55, localDefaultSummary(kind), record)
 	analysis.Evidence = evidence
 	return analysis

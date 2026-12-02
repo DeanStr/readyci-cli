@@ -153,8 +153,14 @@ func localAnalyzeRunFailureWithNetworkMode(status, command string, exitCode *int
 		if observedKind == preflightapi.ClassificationBuildFailed && localLintEvidenceText(observed) {
 			observedKind = preflightapi.ClassificationLintFailed
 		}
+		if goCompileError != "" && observedKind == preflightapi.ClassificationTestFailed {
+			preparedText := localRunEventSearchText(preparedEvents)
+			if !localConcreteTestFailureText(preparedText, strings.ToLower(preparedText)) {
+				observedKind = preflightapi.ClassificationBuildFailed
+			}
+		}
 		if observedKind == preflightapi.ClassificationBuildFailed && goCompileError != "" {
-			return localPreparationGoCompileErrorAnalysis(observedKind, primaryEvidence, goCompileError)
+			return localPreparationGoCompileErrorAnalysis(primaryEvidence, goCompileError)
 		}
 		primaryFile := localPrimaryFile(failure.Output)
 		if localPreparationRepositoryFailure(observedKind, observed, observedLower, primaryFile) {
@@ -168,23 +174,7 @@ func localAnalyzeRunFailureWithNetworkMode(status, command string, exitCode *int
 			analysis.Evidence = failure.Evidence
 			return analysis
 		}
-		downloadFailure := failure.DownloadFailure || observedKind == preflightapi.ClassificationDependencyDownloadFailed
-		// Match hosted diagnosis: when nothing printed names the error, later
-		// diagnoses of that output still apply before the fallback below.
-		if !failure.NoDiagnostic || downloadFailure {
-			kind := preflightapi.ClassificationEnvironmentSetupFailed
-			summary := "Preparation output reports a failure."
-			if downloadFailure {
-				kind = preflightapi.ClassificationDependencyDownloadFailed
-				summary = "Dependency download failed during preparation."
-				if (failure.ReachabilityFailure || diagnosiscommon.RegistryEgressReachabilityFailureText(strings.ToLower(failure.Output))) && strings.EqualFold(strings.TrimSpace(networkMode), preflightapi.DefaultNetworkMode) {
-					kind = preflightapi.ClassificationNetworkNotAllowed
-					summary = "Preparation required a download, but this run used network_mode: none."
-				}
-			}
-			if failure.Diagnostic != "" {
-				summary += " " + failure.Diagnostic
-			}
+		if kind, summary := failure.SetupDiagnosis(observedKind, networkMode); kind != "" {
 			analysis := localFailureAnalysis(kind, 0.8, localDefaultSummary(kind), summary)
 			analysis.Evidence = failure.Evidence
 			return analysis
@@ -247,14 +237,15 @@ func localAnalyzeRunFailureWithNetworkMode(status, command string, exitCode *int
 		kind = preflightapi.ClassificationNetworkNotAllowed
 		confidence = 0.65
 	}
-	if preparation != nil && preparation.NoDiagnostic && localUnattributedPreparationClassification(kind) {
+	if preparation != nil && preparation.NoDiagnostic && diagnosiscommon.UnattributedPreparationClassification(kind) {
 		// Match the bounded preparation pass: lint evidence refines a build
 		// failure before deciding whether the output attributes it.
 		if kind == preflightapi.ClassificationBuildFailed && localLintEvidenceText(analysisText) {
 			kind = preflightapi.ClassificationLintFailed
 		}
-		if kind == preflightapi.ClassificationBuildFailed && goCompileError != "" {
-			return localPreparationGoCompileErrorAnalysis(kind, primaryEvidence, goCompileError)
+		if goCompileError != "" && (kind == preflightapi.ClassificationBuildFailed ||
+			kind == preflightapi.ClassificationTestFailed && !localConcreteTestFailureText(analysisText, analysisLower)) {
+			return localPreparationGoCompileErrorAnalysis(primaryEvidence, goCompileError)
 		}
 		if !localPreparationRepositoryFailure(kind, analysisText, analysisLower, localPrimaryFile(analysisText)) {
 			return localPreparationWithoutDiagnosticAnalysis(preparation, events, exitCode, primaryFailureReason)
@@ -354,32 +345,8 @@ func localClassifyCommandFailure(command, analysisText string, exitCode *int) (s
 	}
 }
 
-// localUnattributedPreparationClassification matches hosted diagnosis: once
-// the unexecuted command is excluded, these classifications name nothing
-// specific about a failed preparation.
-func localUnattributedPreparationClassification(kind string) bool {
-	switch kind {
-	case preflightapi.ClassificationTestFailed, preflightapi.ClassificationBuildFailed,
-		preflightapi.ClassificationLintFailed, preflightapi.ClassificationTypecheckFailed,
-		preflightapi.ClassificationInternalError:
-		return true
-	}
-	return false
-}
-
 func localPreparationWithoutDiagnosticAnalysis(failure *diagnosiscommon.PreparationFailure, events []preflightapi.RunEvent, exitCode *int, primaryFailureReason string) preflightapi.RunFailureAnalysis {
-	summary, evidence := "A preparation command failed without a recognizable error message.", failure.Evidence
-	if primaryFailureReason == "" {
-		// Only intact lines of what preparation printed may name a variable:
-		// a log gap can cut a longer name into another.
-		if missing := diagnosiscommon.MissingEnvironmentConfigurationFromIntactEvents(diagnosiscommon.WithoutPostFailureStderr(events), exitCode); missing != nil {
-			summary = "A preparation command failed: required environment configuration is missing."
-			if missing.Variable != "" {
-				summary = "A preparation command failed: required environment variable " + missing.Variable + " is not configured."
-			}
-			evidence = missing.MergeEvidence(evidence, 12)
-		}
-	}
+	summary, evidence := failure.UndiagnosedSummary(events, exitCode, primaryFailureReason)
 	analysis := localFailureAnalysis(preflightapi.ClassificationEnvironmentSetupFailed, 0.8,
 		localDefaultSummary(preflightapi.ClassificationEnvironmentSetupFailed), summary)
 	analysis.Evidence = evidence

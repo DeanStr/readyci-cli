@@ -569,6 +569,8 @@ func TestLocalPreparationClassifiesGoCompilerRecords(t *testing.T) {
 		{notes + "migration runner exited before applying schema\n", preflightapi.ClassificationEnvironmentSetupFailed, preflightapi.AgentActionReportSetup, ""},
 		{notes + "./internal/app/main.go:7:14: \"expected database settings\" escapes to heap\nmigration runner exited before applying schema\n", preflightapi.ClassificationEnvironmentSetupFailed, preflightapi.AgentActionReportSetup, ""},
 		{notes + "./internal/app/main.go:14:9: zero-copy string->[]byte conversion\nmigration runner exited before applying schema\n", preflightapi.ClassificationEnvironmentSetupFailed, preflightapi.AgentActionReportSetup, ""},
+		{"+ go test ./...\n./internal/app/main.go:12:5: cannot use v (variable of type int) as string value in assignment\n", preflightapi.ClassificationBuildFailed, preflightapi.AgentActionFixCode, "./internal/app/main.go"},
+		{"+ go test ./...\n./internal/app/main.go:12:5: cannot use v (variable of type int) as string value in assignment\n--- FAIL: TestValue (0.00s)\n", preflightapi.ClassificationTestFailed, preflightapi.AgentActionFixCode, ""},
 		{notes + "./internal/app/main.go:12:5: cannot use v (variable of type int) as string value in assignment\n", preflightapi.ClassificationBuildFailed, preflightapi.AgentActionFixCode, "./internal/app/main.go"},
 		{notes + "./internal/app/store.go:12:5: cannot use v (variable of type int) as string value in assignment\n", preflightapi.ClassificationBuildFailed, preflightapi.AgentActionFixCode, "./internal/app/store.go"},
 		{notes + "# example.com/app/store\n./internal/store/store.go:7:9: multiple-value f() (value of type (int, error)) in single-value context\n", preflightapi.ClassificationBuildFailed, preflightapi.AgentActionFixCode, "./internal/store/store.go"},
@@ -581,7 +583,8 @@ func TestLocalPreparationClassifiesGoCompilerRecords(t *testing.T) {
 			{ID: 3, RunID: "run_prepare", Type: preflightapi.EventCommandExited, ExitCode: &code},
 		}
 		got := localAnalyzeRunFailureWithNetworkMode(preflightapi.StatusFailed, "go build -gcflags=-m ./... && ./migrate && go test ./...", &code, events, "", "none")
-		if got.Classification != tc.classification || got.AgentAction != tc.action || got.PrimaryFile != "" ||
+		if got.Classification != tc.classification || got.AgentAction != tc.action ||
+			tc.classification != preflightapi.ClassificationTestFailed && got.PrimaryFile != "" ||
 			tc.record != "" && !strings.HasPrefix(got.Summary, tc.record+":") {
 			t.Fatalf("%q: analysis=%s %s file=%q summary=%q, want %s %s summarized by %q's record", tc.output, got.Classification, got.AgentAction, got.PrimaryFile, got.Summary, tc.classification, tc.action, tc.record)
 		}

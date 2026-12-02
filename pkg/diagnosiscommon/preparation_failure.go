@@ -31,6 +31,60 @@ type PreparationFailure struct {
 	StorageEvidence []preflightapi.RunFailureEvidence
 }
 
+// SetupDiagnosis reports a preparation setup or download failure. An empty
+// classification leaves later analysis to inspect the full preparation output.
+func (failure *PreparationFailure) SetupDiagnosis(observedKind, networkMode string) (classification, summary string) {
+	download := failure.DownloadFailure || observedKind == preflightapi.ClassificationDependencyDownloadFailed
+	if failure.NoDiagnostic && !download {
+		return "", ""
+	}
+	classification = preflightapi.ClassificationEnvironmentSetupFailed
+	summary = "Preparation output reports a failure."
+	if download {
+		classification = preflightapi.ClassificationDependencyDownloadFailed
+		summary = "Dependency download failed during preparation."
+		if strings.EqualFold(strings.TrimSpace(networkMode), preflightapi.DefaultNetworkMode) &&
+			(failure.ReachabilityFailure || RegistryEgressReachabilityFailureText(strings.ToLower(failure.Output))) {
+			classification = preflightapi.ClassificationNetworkNotAllowed
+			summary = "Preparation required a download, but this run used network_mode: none."
+		}
+	}
+	if failure.Diagnostic != "" {
+		summary += " " + failure.Diagnostic
+	}
+	return classification, summary
+}
+
+// UnattributedPreparationClassification reports classifications that need
+// evidence from the command that actually failed in preparation.
+func UnattributedPreparationClassification(kind string) bool {
+	switch kind {
+	case preflightapi.ClassificationTestFailed, preflightapi.ClassificationBuildFailed,
+		preflightapi.ClassificationLintFailed, preflightapi.ClassificationTypecheckFailed,
+		preflightapi.ClassificationInternalError:
+		return true
+	}
+	return false
+}
+
+// UndiagnosedSummary falls back to the preparation marker, using intact output
+// to identify missing configuration when a worker reason is absent.
+func (failure *PreparationFailure) UndiagnosedSummary(events []preflightapi.RunEvent, exitCode *int, primaryFailureReason string) (string, []preflightapi.RunFailureEvidence) {
+	summary := "A preparation command failed without a recognizable error message."
+	if primaryFailureReason != "" {
+		return summary, failure.Evidence
+	}
+	missing := MissingEnvironmentConfigurationFromIntactEvents(WithoutPostFailureStderr(events), exitCode)
+	if missing == nil {
+		return summary, failure.Evidence
+	}
+	summary = "A preparation command failed: required environment configuration is missing."
+	if missing.Variable != "" {
+		summary = "A preparation command failed: required environment variable " + missing.Variable + " is not configured."
+	}
+	return summary, missing.MergeEvidence(failure.Evidence, 12)
+}
+
 // PreparationFailureFromEvents requires a nonzero exit and the final actual
 // output scope to be preparation. A submitted wrapper, service log or stale
 // preparation warning cannot establish this fact. Download evidence must be an
