@@ -449,6 +449,20 @@ func TestDryRunArtifactProducerWarningsAndSummaryOutput(t *testing.T) {
 	requireCLITestOutputContains(t, output, "check: fixtures", "artifacts: 1", "changed_files: 2 untracked_files: 1", "warnings:")
 }
 
+func TestJobContainerImageInHumanCheckPreviews(t *testing.T) {
+	image := "ruby@sha256:" + strings.Repeat("a", 64)
+	for _, printReport := range []func(checkDryRunReport){printCheckDryRunReport, printCheckDryRunSummary} {
+		output, err := captureStdoutForCLITest(t, func() error {
+			printReport(checkDryRunReport{Check: "test", Image: "ubuntu-24.04-ci-docker", Container: image})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireCLITestOutputContains(t, output, "image: ubuntu-24.04-ci-docker", "container: "+image)
+	}
+}
+
 func TestSuggestedDoctorRunCommandIsRepoAware(t *testing.T) {
 	repo := chdirCLITestRepo(t, "doctor-suggestions")
 	if err := os.WriteFile(filepath.Join(repo, "Cargo.toml"), []byte("[workspace]\nmembers = []\n"), 0o644); err != nil {

@@ -81,7 +81,10 @@ type RunCommandSource struct {
 	CacheKeyFiles            []string          `json:"cache_key_files,omitempty"`
 	CacheRuntimeRequirements map[string]string `json:"cache_runtime_requirements,omitempty"`
 	CacheDependencyCheck     string            `json:"cache_dependency_check,omitempty"`
-	KeepFailed               bool              `json:"keep_failed,omitempty"`
+	// CacheContainer is the job container image that prepares the cached
+	// paths, which is part of their identity.
+	CacheContainer string `json:"cache_container,omitempty"`
+	KeepFailed     bool   `json:"keep_failed,omitempty"`
 }
 
 // CloneRunCommandSource returns a deep copy, or nil for nil.
@@ -185,7 +188,9 @@ type RunSummary struct {
 	ClaimedAt      *time.Time `json:"claimed_at,omitempty"`
 	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
 	CompletedAt    *time.Time `json:"completed_at,omitempty"`
-	EventCount     int        `json:"event_count"`
+	// ClaimEventStartID is the exclusive event cursor recorded when the current worker acquired its lease.
+	ClaimEventStartID *int64 `json:"claim_event_start_id,omitempty"`
+	EventCount        int    `json:"event_count"`
 }
 
 type RunDetail struct {

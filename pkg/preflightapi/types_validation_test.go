@@ -287,6 +287,28 @@ func TestValidateRunServicePortRequiresCanonicalUnsignedPortNumber(t *testing.T)
 	}
 }
 
+func TestGuestEnvironmentEntryByteLimit(t *testing.T) {
+	const key = "CONFIG"
+	valueBytes := 128*1024 - len(key) - 2
+	value := strings.Repeat("é", valueBytes/2) + strings.Repeat("x", valueBytes%2)
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{{value, true}, {value + "x", false}} {
+		env := map[string]string{key: tc.value}
+		service := RunServiceSpec{Name: "db", Type: "container", Image: "redis:7", Env: env, Health: RunServiceHealthSpec{Command: "true"}}
+		for _, err := range []error{
+			ValidateRunEnv("check.env", env),
+			ValidateRunSteps([]RunStepSpec{{Name: "suite", Command: "true", Env: env}}),
+			ValidateRunServices([]RunServiceSpec{service}, true),
+		} {
+			if (err == nil) != tc.valid || err != nil && !strings.Contains(err.Error(), key) {
+				t.Fatalf("validation of %d-byte value: %v", len(tc.value), err)
+			}
+		}
+	}
+}
+
 func TestValidateRunStepsAndWorkerLabels(t *testing.T) {
 	steps := []RunStepSpec{{
 		Name:           "unit-tests",

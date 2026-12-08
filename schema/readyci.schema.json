@@ -734,6 +734,17 @@
             "command": {
               "type": "string"
             },
+            "env": {
+              "type": "object",
+              "maxProperties": 32,
+              "propertyNames": {
+                "pattern": "^[A-Z_][A-Z0-9_]*$",
+                "not": {"pattern": "^__READYCI_"}
+              },
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
             "steps": {
               "type": "array",
               "minItems": 1,
@@ -766,7 +777,8 @@
                       "type": "string"
                     },
                     "propertyNames": {
-                      "pattern": "^[A-Z_][A-Z0-9_]*$"
+                      "pattern": "^[A-Z_][A-Z0-9_]*$",
+                      "not": {"pattern": "^__READYCI_"}
                     }
                   },
                   "timeout": {
@@ -970,6 +982,11 @@
                 "webkit"
               ]
             },
+            "container": {
+              "type": "string",
+              "maxLength": 255,
+              "pattern": "^(?:(?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\\[(?:[a-fA-F0-9:]+)\\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*)(?::[\\w][\\w.-]{0,127})?@sha256:[0-9a-f]{64}$"
+            },
             "services": {
               "type": "array",
               "uniqueItems": true,
@@ -1079,12 +1096,12 @@
               "required": [
                 "candidate"
               ],
-              "description": "Setup import that generated this check. readyci setup re-reads the candidate's current workflow selectors when previewing; execution ignores it.",
+              "description": "Upstream job this check stands for, written by setup for an import or by hand for a translation. readyci setup compares the candidate's current runtime declarations with the check when previewing; execution ignores it.",
               "properties": {
                 "candidate": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "Import candidate ID from readyci setup --preview --json.",
+                  "description": "Import candidate ID from readyci setup --preview --json. A preview reports an ID that matches no current job.",
                   "allOf": [
                     {
                       "pattern": "\\S"

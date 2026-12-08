@@ -45,12 +45,17 @@ func GoRuntimeCatalogDigest() string {
 	return hex.EncodeToString(sum[:])
 }
 
+// RustArchives, when set, are the component archives of the one Rust toolchain
+// to download, in catalog order. Its Cargo is part of it and reports the same
+// version, so Versions names that release for whichever of Rust and Cargo the
+// run requires.
 type RuntimePreparation struct {
 	Versions          map[string]string
 	GoArchive         *RuntimeArchive
 	NodeArchive       *RuntimeArchive
 	PnpmArchive       *RuntimeArchive
 	PnpmNativeArchive *RuntimeArchive
+	RustArchives      []RuntimeArchive
 }
 
 func (preparation RuntimePreparation) Artifacts() []RuntimeArchive {
@@ -60,7 +65,7 @@ func (preparation RuntimePreparation) Artifacts() []RuntimeArchive {
 			archives = append(archives, *archive)
 		}
 	}
-	return archives
+	return append(archives, preparation.RustArchives...)
 }
 
 // RuntimePreparationDownloadAllowed is deliberately the same fixed origin the
@@ -94,12 +99,13 @@ func NormalizeRuntimeProviders(providers map[string][]string) (map[string][]stri
 		if image == "" || len(image) > 256 || strings.TrimSpace(image) != image || strings.ContainsAny(image, "\x00\r\n") {
 			return nil, fmt.Errorf("invalid runtime provider image")
 		}
-		if len(values) == 0 || len(values) > 3 {
+		known := map[string]bool{GoRuntimeProviderCapability(): true, NodeRuntimeProviderCapability(): true, PnpmRuntimeProviderCapability(): true, RustRuntimeProviderCapability(): true}
+		if len(values) == 0 || len(values) > len(known) {
 			return nil, fmt.Errorf("invalid runtime providers for image %s", image)
 		}
 		seen := map[string]bool{}
 		for _, provider := range values {
-			if seen[provider] || provider != GoRuntimeProviderCapability() && provider != NodeRuntimeProviderCapability() && provider != PnpmRuntimeProviderCapability() {
+			if seen[provider] || !known[provider] {
 				return nil, fmt.Errorf("unsupported runtime provider %q", provider)
 			}
 			seen[provider] = true
@@ -139,6 +145,9 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 	sort.Strings(names)
 	for _, name := range names {
 		requirement := requirements[name]
+		if name == "rust" || name == "cargo" {
+			continue // One toolchain; resolved together below.
+		}
 		installed, err := SelectRuntimeVersions(map[string]string{name: requirement}, inventory)
 		if err == nil {
 			result.Versions[name] = installed[name]
@@ -201,6 +210,9 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 				}
 			}
 		}
+	}
+	if err := resolveRustToolchain(spec, requirements, inventory, providers, &result); err != nil {
+		return RuntimePreparation{}, err
 	}
 	if result.PnpmArchive != nil {
 		nodeRequirement := ">=18"

@@ -1,6 +1,7 @@
 package verificationplan
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -165,12 +166,10 @@ func NodesForPlans(warmPlans, plans []CheckPlan, bundle BundleIdentity, client C
 				// preparation and consumption on the bound worker. Otherwise a
 				// broader consumer range can select another installed major and
 				// load native dependencies prepared by an incompatible runtime.
-				selected := map[string]string{}
 				for runtime, required := range options.RuntimeRequirements {
 					if !preflightapi.RuntimeRequirementImplies(requirements[runtime], required) {
 						return nil, nil, fmt.Errorf("dependency preparation for check %q does not satisfy runtime %s %s", plan.Name, runtime, required)
 					}
-					selected[runtime] = requirements[runtime]
 				}
 				// Keep the group's exact normalized representation as well: it
 				// identifies the shared cache namespace even when a consumer used
@@ -179,7 +178,7 @@ func NodesForPlans(warmPlans, plans []CheckPlan, bundle BundleIdentity, client C
 				// Preparing a dependency may need an SDK that its consumer never
 				// executes. Keep those SDKs in cache identity without forcing an
 				// offline consumer to provision them again.
-				options.RuntimeRequirements = preflightapi.CloneRuntimeRequirements(selected)
+				options.RuntimeRequirements = preparedConsumerRuntimes(options.RuntimeRequirements, requirements)
 			}
 			command, err := CommandForRunSpec(options)
 			if err != nil {
@@ -192,6 +191,15 @@ func NodesForPlans(warmPlans, plans []CheckPlan, bundle BundleIdentity, client C
 				// in dry runs, rather than at submission.
 				if _, err := normalizeCommandSource(*commandSource); err != nil {
 					return nil, nil, fmt.Errorf("check %q requests secrets: %w: %w", plan.Name, ErrInvalidCommandSource, err)
+				}
+				// The service renders the source again and refuses a run whose
+				// command it cannot reproduce. Anything that changes the command
+				// and is missing from the source is caught here, by every plan
+				// with secrets, instead of at submission.
+				if rendered, err := RenderCommandSource(*commandSource); err != nil {
+					return nil, nil, fmt.Errorf("check %q requests secrets: %w: %w", plan.Name, ErrInvalidCommandSource, err)
+				} else if rendered != createCommand || len(createSteps) != 0 {
+					return nil, nil, fmt.Errorf("check %q requests secrets, and its command source does not render to its command; this is a defect in Ready CI, not in the configuration", plan.Name)
 				}
 			}
 			id := uniqueNodeID(defaultString(identity.LogicalChildID, plan.Name), seen, used)
@@ -243,18 +251,51 @@ func NodesForPlans(warmPlans, plans []CheckPlan, bundle BundleIdentity, client C
 				warmDependencies = append(warmDependencies, currentIDs...)
 				warmTargets[plan.Name] = append([]string(nil), currentIDs...)
 			} else {
+				requirements := plan.Run.CacheRuntimeRequirements
+				if requirements == nil {
+					requirements = plan.Run.RuntimeRequirements
+				}
 				for _, target := range plan.DependencyWarmTargets {
 					warmTargets[target] = append(warmTargets[target], currentIDs...)
-					requirements, err := mergeDependencyWarmRequirements(warmRuntimeRequirements[target], plan.Run.RuntimeRequirements)
+					merged, err := mergeDependencyWarmRequirements(warmRuntimeRequirements[target], requirements)
 					if err != nil {
 						return nil, nil, fmt.Errorf("bind check %q to dependency preparation runtimes: %w", target, err)
 					}
-					warmRuntimeRequirements[target] = requirements
+					warmRuntimeRequirements[target] = merged
 				}
 			}
 		}
 	}
 	return nodes, matrixGroups, nil
+}
+
+// ValidateContainerMatrixSize catches a matrix whose commands alone exceed the
+// submission limit during local selection, before a workspace is packaged.
+func ValidateContainerMatrixSize(plan CheckPlan) error {
+	if plan.Run.Container == "" || plan.Matrix.Empty() {
+		return nil
+	}
+	variants, err := ExpandMatrix(plan.Matrix)
+	if err != nil {
+		return err
+	}
+	total := 0
+	for _, variant := range variants {
+		run, _ := applyVariantToRunSpec(plan, variant)
+		command, err := CommandForRunSpec(run)
+		if err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(command)
+		if err != nil {
+			return err
+		}
+		total += len(encoded)
+		if total > preflightapi.MaxJSONRequestBytes {
+			return fmt.Errorf("check %q expands to %d variants whose compiled commands exceed the %d-byte verification request limit", plan.Name, len(variants), preflightapi.MaxJSONRequestBytes)
+		}
+	}
+	return nil
 }
 
 func uniqueNodeID(base string, seen map[string]int, used map[string]bool) string {

@@ -95,6 +95,29 @@ func TestDependencyWarmPlansForTargetsUnionsTargetCachePathsAndPlacementRequirem
 	}
 }
 
+func TestContainerizedWarmPlanPreservesDockerPlacement(t *testing.T) {
+	warm := CheckPlan{Name: "dependencies", Run: RunSpec{Docker: true, Container: jobContainerTestImage, Image: "ubuntu-24.04-ci-docker"}}
+	for _, tc := range []struct {
+		run       RunSpec
+		wantError bool
+	}{
+		{RunSpec{Image: preflightapi.DefaultImage}, true},
+		{RunSpec{Image: warm.Run.Image}, false},
+		{RunSpec{Image: "another-docker-runner", Docker: true}, false},
+		{RunSpec{Image: "custom-runner", WorkerSelector: map[string]string{preflightapi.DockerCapabilitySystemLabel: "true"}}, false},
+	} {
+		target := CheckPlan{Name: "test", Run: tc.run}
+		plans, err := DependencyWarmPlansForTargets(warm, []CheckPlan{target})
+		if tc.wantError {
+			if err == nil || !strings.Contains(err.Error(), "runner image") {
+				t.Fatalf("warm plan on %s: %v", tc.run.Image, err)
+			}
+		} else if err != nil || len(plans) != 1 || plans[0].Run.Image != tc.run.Image || !plans[0].Run.Docker {
+			t.Fatalf("compatible placement on %s: %+v, %v", tc.run.Image, plans, err)
+		}
+	}
+}
+
 func TestDependencyWarmPlansForTargetsRejectsIncompatiblePlacement(t *testing.T) {
 	tests := []struct {
 		name    string

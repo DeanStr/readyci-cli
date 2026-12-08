@@ -19,6 +19,7 @@ const (
 	setupUnresolvedRuntimeFamilyUnsupported     = "runtime_family_unsupported"
 	setupUnresolvedOpaqueEntrypoint             = "opaque_entrypoint"
 	setupUnresolvedDependencyPreparationUnknown = "dependency_preparation_unknown"
+	setupUnresolvedUpstreamJobNotFound          = "upstream_job_not_found"
 )
 
 // setupUnresolvedItem is the single source of each setup review note: the
@@ -35,10 +36,33 @@ type setupUnresolvedItem struct {
 
 // Note is the human review note for the item.
 func (item setupUnresolvedItem) Note() string {
-	if item.Kind == setupUnresolvedDependencyPreparationUnknown {
+	switch item.Kind {
+	case setupUnresolvedDependencyPreparationUnknown:
 		return "Preparation review: " + item.Detail
+	case setupUnresolvedUpstreamJobNotFound:
+		return "Import review: " + item.Detail
 	}
 	return "Runtime review: " + item.Detail
+}
+
+// A containerized check gets its tools from its pinned image. Keep the
+// declaration in the review, and direct the user to the environment it runs in.
+func (item *setupUnresolvedItem) describeJobContainerRuntime(image string) {
+	switch item.Kind {
+	case setupUnresolvedRuntimeDeclarationNotApplied, setupUnresolvedRuntimeFamilyUnsupported:
+		if item.Subject == "runtime declarations" {
+			return // Preserve an inspection error and the path it identifies.
+		}
+		required := item.Subject
+		if item.Declared != "" {
+			required += " " + setupNoteValue(item.Declared)
+		}
+		item.Detail = "Confirm that the pinned job image " + image + " provides " + required + " as required by " + item.Source + "."
+	case setupUnresolvedOpaqueEntrypoint:
+		if detail, ok := strings.CutSuffix(item.Detail, setupOpaqueEntrypointRemedy); ok {
+			item.Detail = detail + ". Confirm that the pinned job image " + image + " provides its runtimes and that the check prepares its dependencies."
+		}
+	}
 }
 
 func (item setupUnresolvedItem) key() string {

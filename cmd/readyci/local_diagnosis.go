@@ -82,7 +82,8 @@ func localAnalyzeRunFailureWithNetworkMode(status, command string, exitCode *int
 		}
 		primaryEvents = scope
 	}
-	observedText := primaryFailureReason + lifecycleReason + "\n" + localRunEventSearchText(primaryEvents)
+	primaryText := localRunEventSearchText(primaryEvents)
+	observedText := primaryFailureReason + lifecycleReason + "\n" + primaryText
 	analysisText := command + "\n" + observedText
 	analysisLower := strings.ToLower(analysisText)
 	for _, reason := range strings.Split(failureReason, "; ") {
@@ -98,10 +99,22 @@ func localAnalyzeRunFailureWithNetworkMode(status, command string, exitCode *int
 		analysis.Evidence = evidence
 		return analysis
 	}
+	if strings.Contains(primaryFailureReason+lifecycleReason, "worker capability mismatch:") {
+		analysis := localFailureAnalysis(preflightapi.ClassificationWorkerCapabilityMismatch, 0.9,
+			localDefaultSummary(preflightapi.ClassificationWorkerCapabilityMismatch), strings.TrimSpace(primaryFailureReason+lifecycleReason))
+		analysis.Evidence = evidence
+		return analysis
+	}
 	if localContainsAny(strings.ToLower(primaryFailureReason+lifecycleReason),
 		"agent protocol closed before command_exit", "agent protocol decode failed before command_exit",
 		"agent protocol received unexpected message", "agent command_exit missing exit_code", "agent command_exit invalid exit_code") {
 		analysis := localFailureAnalysis(preflightapi.ClassificationWorkerInternalError, 0.7, localDefaultSummary(preflightapi.ClassificationWorkerInternalError), strings.TrimSpace(primaryFailureReason+lifecycleReason))
+		analysis.Evidence = evidence
+		return analysis
+	}
+	if summary := diagnosiscommon.JobContainerFailure(primaryText, exitCode); summary != "" {
+		analysis := localFailureAnalysis(preflightapi.ClassificationEnvironmentSetupFailed, 0.95,
+			localDefaultSummary(preflightapi.ClassificationEnvironmentSetupFailed), summary)
 		analysis.Evidence = evidence
 		return analysis
 	}

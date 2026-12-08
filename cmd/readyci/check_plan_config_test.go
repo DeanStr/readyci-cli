@@ -140,6 +140,9 @@ checks:
 	if strings.Join(report.When.Event, ",") != "push,pull_request" || strings.Join(report.When.Branch, ",") != "main" || report.When.Tag != "v*" || report.When.Env["READYCI_E2E_WEBKIT"] != "1" || report.When.Status != "success" {
 		t.Fatalf("dry-run typed when = %+v, want event/branch/tag/env/status", report.When)
 	}
+	if len(report.MatrixEnvironments) != 3 || report.MatrixEnvironments[1]["NODE_VERSION"] != "24" {
+		t.Fatalf("matrix environments = %v, want the concrete selector for each variant", report.MatrixEnvironments)
+	}
 	if report.MatrixVariantCount != 3 {
 		t.Fatalf("matrix variants = %d, want 3", report.MatrixVariantCount)
 	}

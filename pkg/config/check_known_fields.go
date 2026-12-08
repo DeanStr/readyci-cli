@@ -11,14 +11,44 @@ import (
 // Node.Decode does not inherit the outer decoder's KnownFields setting. Check
 // shorthand needs custom decoding, so validate its typed subtree without
 // serializing away aliases to anchors elsewhere in the original document.
-func validateCheckKnownFields(value *yaml.Node) error {
+func validatedCheckFields(value *yaml.Node) ([]checkYAMLField, error) {
 	validator := checkFieldValidator{
 		checked:   make(map[checkTypedNode]bool),
 		mappings:  make(map[*yaml.Node][]checkYAMLField),
 		expanding: make(map[*yaml.Node]bool),
 		remaining: 1 << 16,
 	}
-	return validator.validate(value, reflect.TypeFor[CheckConfig]())
+	if err := validator.validate(value, reflect.TypeFor[CheckConfig]()); err != nil {
+		return nil, err
+	}
+	fields := validator.mappings[value]
+	for _, field := range fields {
+		if field.name == "env" {
+			if err := validator.checkEnvironment(field.value); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return fields, nil
+}
+
+// yaml.v3 coerces scalars, including null, when decoding to map[string]string.
+// Check the effective entries before decoding so only literal strings are exported.
+func (validator *checkFieldValidator) checkEnvironment(value *yaml.Node) error {
+	fields, err := validator.mapping(value)
+	if err != nil {
+		return fmt.Errorf("check env requires a mapping of names to strings: %w", err)
+	}
+	for _, field := range fields {
+		literal, err := checkAliasTarget(field.value)
+		if err != nil {
+			return err
+		}
+		if literal == nil || literal.Kind != yaml.ScalarNode || literal.ShortTag() != "!!str" {
+			return fmt.Errorf("check env.%s must be a string", field.name)
+		}
+	}
+	return nil
 }
 
 type checkTypedNode struct {

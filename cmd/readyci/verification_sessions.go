@@ -135,6 +135,9 @@ func createAndWatchVerificationSession(options verificationSessionOptions) (sess
 	if sourceCache.BaselineKey == bundle.Manifest.BaselineKey && bundle.Manifest.BaselineRef {
 		req.Recipe.Source.UploadBaselineSessionID = sourceCache.SessionID
 	}
+	if err := validateVerificationRequestSize(req); err != nil {
+		return preflightapi.VerificationSession{}, err
+	}
 	createRequest = &req
 	uploadedAt := time.Now()
 	var repackagedFor time.Duration

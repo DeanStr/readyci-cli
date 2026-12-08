@@ -1,6 +1,7 @@
 package verificationplan
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 	"testing"
@@ -244,6 +245,67 @@ func TestPlanningReportsSecretSourceLimits(t *testing.T) {
 	secrets = false
 	if _, _, err := NodesForPlans(nil, []CheckPlan{plan}, BundleIdentity{}, ClientIdentity{}); err != nil {
 		t.Fatalf("the same check without secrets: %v", err)
+	}
+}
+
+// A check's cache identity names the image that prepares the cache, which is
+// its dependency check's. The source a secret run carries has to name it too:
+// the service renders the source again and refuses a run whose command it
+// cannot reproduce. A native check reaches this with --skip-warm, the only
+// way a check that needs preparation may request secrets.
+func TestSecretRunSourceNamesTheImageThatPreparesItsCache(t *testing.T) {
+	config := func(image string) string {
+		return `version: 1
+image: ubuntu-24.04-ci-docker
+network:
+  mode: none
+  warm_mode: allowlist
+  warm_allowlist: [registry-1.docker.io]
+cache:
+  key_files: [Gemfile.lock]
+  paths: [vendor/bundle]
+checks:
+  dependencies:
+    docker: true
+    container: ` + image + `
+    command: bundle install
+  integration:
+    command: bundle exec rake integration
+`
+	}
+	run := plannedSecretRun(t, config(jobContainerTestImage), "integration", true)
+	if run.CommandSource == nil || run.CommandSource.CacheContainer != jobContainerTestImage {
+		t.Fatalf("source = %+v, want the preparing image", run.CommandSource)
+	}
+	rendered, err := RenderCommandSource(*run.CommandSource)
+	if err != nil || rendered != run.Command {
+		t.Fatalf("the service would refuse this run: rendered source differs from the planned command (err %v)", err)
+	}
+	// Another image is another cache, so it is another thing to approve.
+	other := plannedSecretRun(t, config("ruby:3.5-bookworm@sha256:"+strings.Repeat("b", 64)), "integration", true)
+	first, err := SecretCommandSourceHash(*run.CommandSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := SecretCommandSourceHash(*other.CommandSource)
+	if err != nil || first == second || other.Command == run.Command {
+		t.Fatalf("two preparing images share an approval or a command: %s %s (%v)", first, second, err)
+	}
+	// The field is a digest-pinned image or nothing, like the configuration field it comes from.
+	for _, invalid := range []string{"ruby:3.4", "ruby@sha256:abc", "-v /:/host ruby@sha256:" + strings.Repeat("a", 64), "ruby\x00@sha256:" + strings.Repeat("a", 64)} {
+		source := *run.CommandSource
+		source.CacheContainer = invalid
+		if _, err := RenderCommandSource(source); err == nil {
+			t.Fatalf("source with cache image %q was rendered", invalid)
+		}
+		if _, err := SecretCommandSourceHash(source); err == nil {
+			t.Fatalf("source with cache image %q was hashed", invalid)
+		}
+	}
+	// A source without one is unchanged, so existing approvals keep their hashes.
+	plain := plannedSecretRun(t, cachedSecretCheck, "integration", true)
+	if encoded, err := json.Marshal(plain.CommandSource); err != nil || strings.Contains(string(encoded), "cache_container") {
+		t.Fatalf("source without a preparing image = %s (%v)", encoded, err)
 	}
 }
 

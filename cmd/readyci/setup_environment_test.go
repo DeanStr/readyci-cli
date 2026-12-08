@@ -231,6 +231,26 @@ func TestSetupRequiresEffectivePolicyBeforeUpload(t *testing.T) {
 	}
 }
 
+func TestSetupContainerRuntimeReviewUsesThePinnedImage(t *testing.T) {
+	root := chdirCLITestRepo(t, "container-runtime")
+	writeFileForRepoMapTest(t, filepath.Join(root, ".python-version"), "3.12.3\n")
+	image := "python@sha256:" + strings.Repeat("a", 64)
+	cfg := config.ProjectConfig{Image: "ubuntu-24.04-ci-docker", Checks: map[string]config.CheckConfig{
+		"test": {Command: "python -m pytest", Docker: boolPtr(true), Container: image},
+	}}
+	report := setupReport{ConfigStatus: "ok", Check: "test", ProjectID: "container-runtime"}
+	reconcileSetupEnvironment(setupOptions{}, cfg, &report)
+	notes := strings.Join(setupUnresolvedNotes(report.Environment.Unresolved), "\n")
+	for _, want := range []string{"pinned job image", image, "3.12.3", ".python-version"} {
+		if !strings.Contains(notes, want) {
+			t.Fatalf("missing %q in container runtime guidance: %s", want, notes)
+		}
+	}
+	if strings.Contains(notes, "runtime_requirements") || len(report.Environment.Blockers) != 0 {
+		t.Fatalf("unusable container guidance: %+v", report.Environment)
+	}
+}
+
 // A configuration readyci check accepts is never blocked by repository
 // runtime declarations; declarations it does not seal become review notes.
 func TestSetupEnvironmentReviewsUnsealedDeclaredRuntimes(t *testing.T) {

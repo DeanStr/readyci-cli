@@ -130,6 +130,9 @@ func resolveCheckRunPlan(name string, cfg config.ProjectConfig, options checkRes
 		}
 	}
 	resolved.Run.SecretsRequested = boolPtr(options.RequestSecrets)
+	if err := verificationplan.ValidateContainerMatrixSize(resolved); err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
 	return checkRunPlan{
 		Name:             resolved.Name,
 		SkipWarm:         options.SkipWarm,
@@ -185,6 +188,9 @@ func remoteRunOptionsFromRunSpec(run verificationplan.RunSpec, options checkReso
 		CachePaths:       run.CachePaths,
 		CacheKeyFiles:    run.CacheKeyFiles,
 		KeepFailed:       run.KeepFailed,
+		Container:        run.Container,
+		ContainerPull:    run.ContainerPull,
+		CacheContainer:   run.CacheContainer,
 	}
 }
 
@@ -353,6 +359,9 @@ func runSpecFromRemoteRunOptions(options remoteRunOptions) verificationplan.RunS
 		CachePaths:       options.CachePaths,
 		CacheKeyFiles:    options.CacheKeyFiles,
 		KeepFailed:       options.KeepFailed,
+		Container:        options.Container,
+		ContainerPull:    options.ContainerPull,
+		CacheContainer:   options.CacheContainer,
 	}
 }
 

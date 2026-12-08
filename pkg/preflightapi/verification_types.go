@@ -460,6 +460,26 @@ func VerificationSessionRequestsSecrets(req CreateVerificationSessionRequest) bo
 }
 
 func NormalizeCreateVerificationSessionRequest(req CreateVerificationSessionRequest) (CreateVerificationSessionRequest, error) {
+	req, err := NormalizeVerificationSessionIdentity(req)
+	if err == nil {
+		err = ValidateVerificationPlanToolchains(req.Plan)
+	}
+	return req, err
+}
+
+// ValidateVerificationPlanToolchains applies current toolchain admission policy.
+func ValidateVerificationPlanToolchains(plan VerificationPlan) error {
+	for _, node := range plan.Nodes {
+		if err := ValidateSharedRuntimeToolchain(node.Run.RuntimeRequirements); err != nil {
+			return fmt.Errorf("verification node %q runtime_requirements: %w", node.ID, err)
+		}
+	}
+	return nil
+}
+
+// NormalizeVerificationSessionIdentity computes the canonical request used for
+// idempotency lookup and comparison, including for previously admitted sessions.
+func NormalizeVerificationSessionIdentity(req CreateVerificationSessionRequest) (CreateVerificationSessionRequest, error) {
 	if strings.TrimSpace(req.SchemaVersion) == "" {
 		req.SchemaVersion = VerificationSchemaVersion
 	}
@@ -810,7 +830,7 @@ func normalizeVerificationPlan(plan *VerificationPlan, projectID string) error {
 		if err != nil {
 			return fmt.Errorf("verification node %q environment_requirements: %w", node.ID, err)
 		}
-		node.Run.RuntimeRequirements, err = NormalizeRuntimeRequirements(node.Run.RuntimeRequirements)
+		node.Run.RuntimeRequirements, err = CanonicalRuntimeRequirements(node.Run.RuntimeRequirements)
 		if err != nil {
 			return fmt.Errorf("verification node %q runtime_requirements: %w", node.ID, err)
 		}

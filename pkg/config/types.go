@@ -198,6 +198,8 @@ type CheckConfig struct {
 	NetworkAllowlist        []string           `yaml:"network_allowlist"`
 	Docker                  *bool              `yaml:"docker"`
 	Browser                 string             `yaml:"browser"`
+	Container               string             `yaml:"container,omitempty"`
+	Env                     map[string]string  `yaml:"env,omitempty"`
 	Services                []string           `yaml:"services"`
 	WorkerSelector          map[string]string  `yaml:"worker_selector"`
 	KeepFailed              bool               `yaml:"keep_failed"`
@@ -210,10 +212,12 @@ type CheckOutputsConfig struct {
 	Reviewable []string `yaml:"reviewable"`
 }
 
-// CheckImportConfig records the setup import that generated a check: the
-// import candidate ID and the --runtime pins chosen for it. It is setup
-// provenance only. readyci setup re-reads that candidate's current workflow
-// selectors when it previews the saved check; execution ignores the field.
+// CheckImportConfig names the upstream job a check stands for: the import
+// candidate ID and the --runtime pins chosen for it. Setup writes it for an
+// imported check, and a check translated by hand may carry it too. It is
+// setup provenance only. readyci setup re-reads that candidate's current
+// runtime declarations when it previews the saved check, and reports a
+// candidate that no longer exists; execution ignores the field.
 type CheckImportConfig struct {
 	Candidate   string            `yaml:"candidate"`
 	RuntimePins map[string]string `yaml:"runtime_pins"`

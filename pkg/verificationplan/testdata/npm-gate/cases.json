@@ -1,0 +1,14 @@
+[
+  {"name":"full", "command":"npm test", "planned":"full", "requires_prepare":true, "trace":["prepare","full","completed","cleanup"], "files":{"prepared":"ready","suite":"full","completed":"done"}, "exit":0},
+  {"name":"padded-lifecycle-setting", "command":"npm_config_ignore_scripts=' false ' npm test", "planned":"full", "requires_prepare":true, "trace":["prepare","full","completed","cleanup"], "files":{"prepared":"ready","suite":"full","completed":"done"}, "exit":0},
+  {"name":"test-alias", "command":"npm t", "planned":"full", "requires_prepare":true, "trace":["prepare","full","completed","cleanup"], "files":{"prepared":"ready","suite":"full","completed":"done"}, "exit":0},
+  {"name":"skip-hooks", "command":"npm --ignore-scripts test", "planned":"full", "requires_prepare":false, "trace":["full","cleanup"], "files":{"suite":"full"}, "exit":0},
+  {"name":"rewritten-project-config", "command":"echo ignore-scripts=true >.npmrc && npm test", "planned":"", "requires_prepare":false, "trace":["full","cleanup"], "files":{"suite":"full"}, "exit":0},
+  {"name":"export-enables-hooks", "command":"echo ignore-scripts=true >.npmrc && export npm_config_ignore_scripts=false && npm --script-shell=/bin/sh test", "planned":"full", "requires_prepare":true, "trace":["prepare","full","completed","cleanup"], "files":{"prepared":"ready","suite":"full","completed":"done"}, "exit":0},
+  {"name":"nested-project-config", "command":"npm run configure && npm --script-shell=/bin/sh test", "planned":"full", "requires_prepare":false, "trace":["full","cleanup"], "files":{"suite":"full"}, "exit":0},
+  {"name":"smoke", "command":"npm run smoke", "planned":"smoke", "requires_prepare":false, "trace":["smoke","cleanup"], "files":{"suite":"smoke"}, "exit":0},
+  {"name":"tool-named-script", "command":"npm run vitest", "planned":"smoke", "requires_prepare":false, "trace":["smoke","cleanup"], "files":{"suite":"smoke"}, "exit":0},
+  {"name":"script-argument", "command":"npm run select -- full", "planned":"full", "requires_prepare":true, "trace":["prepare","full","cleanup"], "files":{"prepared":"ready","suite":"full"}, "exit":0},
+  {"name":"failed-prerequisite", "command":"FAIL_PREPARE=yes npm test", "planned":"full", "requires_prepare":true, "trace":["prepare","cleanup"], "files":{}, "exit":19},
+  {"name":"failed-suite", "command":"FAIL_SUITE=yes npm test", "planned":"full", "requires_prepare":true, "trace":["prepare","full","cleanup"], "files":{"prepared":"ready","suite":"full"}, "exit":7}
+]

@@ -142,6 +142,872 @@
         "runtime": "pnpm-native",
         "sha512": "bd002eb03ccca1f73f11ee0a39462313a1567873a5306432be147b5b7f5049a995789592d7a728fe7f9b863763c2323750587c2163a96a6bd34be6f896f414a2"
       }
+    ],
+    "rust_archive_v1": [
+      {
+        "version": "1.92.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.92.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "78b2dd9c6b1fcd2621fa81c611cf5e2d6950690775038b585c64f364422886e0",
+        "size_bytes": 77960740,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.92.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.92.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "5f106805ed86ebf8df287039e53a45cf974391ef4d088c2760776b05b8e48b5d",
+        "size_bytes": 29330388,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.92.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.92.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "e5e12be2c7126a7036c8adf573078a28b92611f5767cc9bd0a6f7c83081df103",
+        "size_bytes": 10788340,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.92.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.92.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "2c1bf6e7da8ec50feba03fe188fc9a744ba59e2c6ece7970c13e201d08defa9a",
+        "size_bytes": 4611352,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.92.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.92.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "38951ee55f21e9170236fc98c8ba373ae4338d863087c6b0a5fa8c4e797d52c4",
+        "size_bytes": 2240060,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.92.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.92.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "0e7ecc3cd9e0d1ab690954e2a623f7e5e9c55aca7d9853c712d6d84cc490f1dd",
+        "size_bytes": 37217744,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.93.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.93.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "00c6e6740ea6a795e33568cd7514855d58408a1180cd820284a7bbf7c46af715",
+        "size_bytes": 78066200,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.93.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.93.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "a849a418d0f27e69573e41763c395e924a0b98c16fcdc55599c1c79c27c1c777",
+        "size_bytes": 29524968,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.93.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.93.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "c23de3ae709ff33eed5e4ae59d1f9bcd75fa4dbaa9fb92f7b06bfb534b8db880",
+        "size_bytes": 10781596,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.93.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.93.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "793108977514b15c0f45ade28ae35c58b05370cb0f22e89bd98fdfa61eabf55d",
+        "size_bytes": 4598220,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.93.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.93.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "7f81f6c17d11a7fda5b4e1b111942fb3b23d30dcec767e13e340ebfb762a5e33",
+        "size_bytes": 2196648,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.93.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.93.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "86159dfa25c40cc7187ed9740f571b1c1ba3cc2d59a2ab1d12aa37198c96ba40",
+        "size_bytes": 37401940,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.93.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.93.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "b9db2636f5a101c4cdaf46a26f8a0c8e4b5767ecdb02ae9c7ccc3ead577732bc",
+        "size_bytes": 78065068,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.93.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.93.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "82c4e41268f1741e4eb68796aeb6ca5042406ae858dd56144155c4ef8d87d8b6",
+        "size_bytes": 29468724,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.93.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.93.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "dbf12e8fd2a245a6bdd9f6c8df267cb2c25b0c56866ee91d8321337df0a00ddb",
+        "size_bytes": 10782872,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.93.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.93.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "60c0ce83ecc1700de724404a928c30d096c178a610c6707d4f06cee25284cc02",
+        "size_bytes": 4606228,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.93.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.93.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "2ad6fa7ad2b5e42e1ca39299039ea0110b8cb2a45847553e4cbab82181a351e0",
+        "size_bytes": 2196704,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.93.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.93.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "f32c5405d7765ffd18554e01f59eff1db32e22813a529425f4ad8903722b594e",
+        "size_bytes": 37413500,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.94.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.94.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "31a0d3ac9383dfdeb4fce86eeed5ade3230131c635264c0eab7252dbf235f28e",
+        "size_bytes": 78590076,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.94.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.94.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "dd33653107c36e040082050d9e547e64dac5b456ba74069430d838c00c189a05",
+        "size_bytes": 29809088,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.94.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.94.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "8e17624f3de39e079845bfb25ed15a042f4b50ceca78e37c56c4b9b15949b9f7",
+        "size_bytes": 10986096,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.94.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.94.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "935529b0b9150084fa9cc1734c6598efe86b6e7d76f31ad3f8d4bb79ebf6031a",
+        "size_bytes": 4664064,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.94.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.94.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "903e768f7626f78ed2d6cb82c1820b93bd339afec8575102e847fd3a379d33e5",
+        "size_bytes": 2214028,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.94.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.94.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "cf6b8e1d3e48ffa4db37aa59f55382b991f0d347d9b62eebc9ef1d80dffabef4",
+        "size_bytes": 37372444,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.94.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.94.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "0a6b16ca476461c6238f48efcb74a7aa08a3983e61adf587f208ba48504d87e1",
+        "size_bytes": 78645148,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.94.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.94.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "74109ee2c19098f1d7122087dd338a8f643203b3ce678c9d58169db733e17a03",
+        "size_bytes": 29846424,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.94.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.94.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "03595624775204f80ff3a67986f69c8918e4cd311877ced635108888013a1e39",
+        "size_bytes": 10972128,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.94.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.94.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "883a8116360741aca335e12cc02c201e027473861c807027df19bb82583a8603",
+        "size_bytes": 4651692,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.94.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.94.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "eaff8c808a1b82261e235002fc86ad217cba194525364cfd8d3a4de21c179d0f",
+        "size_bytes": 2210332,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.94.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.94.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "058274dede890491d156aa9fe7da397e56c88f9b564bc15455f540f420d2ef9e",
+        "size_bytes": 37429696,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.95.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.95.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "8426a3d170a5879f5682f5fbdd024a1779b3951e7baba685af2d6dc32a6dfc15",
+        "size_bytes": 80351960,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.95.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.95.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "047ea7098803d3500fa1072e9cee5392697e21525559e4458128a2bf874aa382",
+        "size_bytes": 29573972,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.95.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.95.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "e74edd2cf7d0f1f1383b4f00eb90c843750bc489e2ccf7214e6476678a907425",
+        "size_bytes": 10984780,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.95.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.95.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "ac779bc9839dd47180806b133e4e2563c4a34716284cd5b8fede8ef289f452ca",
+        "size_bytes": 4697128,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.95.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.95.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "f1b2a7301513ffdd95ebf22ebbdd932e4d17fc806f748d93924740d0297b1396",
+        "size_bytes": 2164880,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.95.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.95.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "037d534bb21bf1d833bb9ef6e2304878ecc5cc04176b6674a90a73fa7a4ac0b1",
+        "size_bytes": 39216112,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.96.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.96.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "7d7fa1d0cfb0fab71a956bb78f41107202c17f30ab56c45288e869a37fd9633d",
+        "size_bytes": 80188348,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.96.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.96.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "c09c7c646248f14f473f5f7a029af15ee57c3a9f9bc93dfa72d9621938586b82",
+        "size_bytes": 29740704,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.96.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.96.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "dee75c3c8f9f600ad75bc0c93249e767d3047845a4dd668327ce43ab039ba266",
+        "size_bytes": 11154668,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.96.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.96.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "9b0b89c67d5ce8195e1c8733587a63e326353fdda65f62455a64fa03e25659f2",
+        "size_bytes": 4805228,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.96.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.96.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "9754ab68f1b8871f8a714548f66d8d44e91f6d904505882945b27e6e3eeb08e2",
+        "size_bytes": 2164528,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.96.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.96.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "027726611510c2ac5cdf7f0a1fa411f5c78478ed07b9a03fa4178571a645c116",
+        "size_bytes": 39156556,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.96.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.96.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "3545a0efad2355ecb0a3b9ac02efee96e27f1f9d24b7ce2fc3f279b2efb0d923",
+        "size_bytes": 80218896,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.96.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.96.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "1bf4fde5048cca33e6ea00c7471281ed96d792f6923141e3db45072743a1afae",
+        "size_bytes": 29751260,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.96.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.96.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "ecc53a3c49fab5ab8c9301b3bbc8fb1dff9be6c65287add3f57a0fe8fddfea9e",
+        "size_bytes": 11155376,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.96.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.96.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "385644867534c30c490f4507d61485a799f81dfaec7e2a91290a41bf43d8286a",
+        "size_bytes": 4803616,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.96.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.96.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "dcee5627f709f387cdca416a1d2ae9e6c2581cd117cdb4fd097c56c196384662",
+        "size_bytes": 2167316,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.96.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.96.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "dfa558e9608471a6f6510abc27dc9dd759f629973ea458ca44e5e94e7c0fe293",
+        "size_bytes": 39162696,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.97.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.97.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "0a8787303c88b018af61b5c53a0c7024d516d175e623eeab35a35eab11dbcad0",
+        "size_bytes": 81045896,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.97.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.97.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "0c43618128a7a6b96b0b04c04cf7b28dd52fb0991a74c9615fbd1a684ff88712",
+        "size_bytes": 30076456,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.97.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.97.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "5c5bc94af02797b699bb7d4e85b356192eab9fb50376053a1e6edf509fcf7129",
+        "size_bytes": 11147356,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.97.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.97.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "1f7bd64e545de3c1921dc68b4d1e6ceae034b0d8c40d66b795c04e946d4262c0",
+        "size_bytes": 4940472,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.97.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.97.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "0aaaebebf628af9151d99388db9074fa47c5e8b4b218c56119ef71f0084051f9",
+        "size_bytes": 2161024,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.97.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.97.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "a847ff42fffb4cd8919c63238a7981d89789bb732e2b784c346347ed3d55bd95",
+        "size_bytes": 39135872,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.97.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.97.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "9819d0a32d56bd339585319c80260e332779f5541fd66838ab7e016d6c814819",
+        "size_bytes": 81050916,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.97.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.97.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "1c1e704ae80126b7de34f72ea2825f7fd01736dec20732faed47374b95282fba",
+        "size_bytes": 30108400,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.97.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.97.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "e1be5f5ff7f7f80ca506fb65770b759edbdc6d303781ed71c5de8ec8a8394779",
+        "size_bytes": 11150208,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.97.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.97.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "3441df8fb54db985f8c8a3e8356b8874a3f92cc8cca8565cfe36f1dc15935e72",
+        "size_bytes": 4935556,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.97.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.97.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "907fe97d6afbde1eca1b34c992c76e1406d422e2e6f137813d382acec7eb4d14",
+        "size_bytes": 2160020,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.97.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.97.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "3e7a1c596a42dea6bf625ec6f006ce2fbcf5d1ff892f082828eb182a5d483b95",
+        "size_bytes": 39156716,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.98.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.98.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "0e37cb339f447fc44d6d781073bacacebfdc5612f2600e4c7e84c266f5f3aced",
+        "size_bytes": 79745456,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.98.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.98.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "f5022e6c95a5ad23cca2513dc8281200f585fa188de6370aa37b128a43f876a3",
+        "size_bytes": 30715556,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.98.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.98.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "2f512d170d3dd23e16ababcda32ee2e6d5172d861a7af1f504e0b1e270cafab9",
+        "size_bytes": 11669560,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.98.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.98.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "646c6bd2450ea4c32a3c78ad7a3727294eea1f1519718a3f1487424021695ffa",
+        "size_bytes": 5379668,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.98.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.98.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "8922a03e68265a74a8040590e28b173fb5d9d49655bb6eacfd880fbd3bef0dc3",
+        "size_bytes": 2484924,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.98.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.98.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "100c9e4326c2526101c98e751893f5cc8448337a980395f89ebc8f99fc7ce392",
+        "size_bytes": 39205352,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.98.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "e974f036b28565f37c0f3bd92ddefa809bee16c04f9dcf07b9ed96e05aaaf7c4",
+        "size_bytes": 79727616,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.98.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "fa3ff450172a16c026944030230c5069947af93c728d9179971d44e5e0cfb561",
+        "size_bytes": 30715684,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.98.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "ea1de9f9e23107d97ee2b41a72c552f34064a593da503789218387aee59f3ba4",
+        "size_bytes": 11662108,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.98.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "e167f333be24e1d5eea56ea563c7def0aa0bd613f5ce3445976c93b0288799d1",
+        "size_bytes": 5400924,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.98.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "b29a1addcbf2aa8f5785075605700e63cbe131b08c8334b50c09cfca8bbc51dc",
+        "size_bytes": 2486356,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.98.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "56d58ca2dfa848359ab23c872791509c6f592448d2f6c146ed530ec50ee45371",
+        "size_bytes": 39186068,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.99.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.99.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "77171ba2a0345fdf2abc4fedda55d6de078dae7a68527c28be8c77dcc9604bd5",
+        "size_bytes": 84044652,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.99.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.99.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "3e58dff2d0b72196b5ea4e90536e174d400de88564a52694686b81e091169933",
+        "size_bytes": 31598812,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.99.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.99.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "d7674918d28093097614cd9728b6ca60db9ea3038f640f0bd1e9a4188c7568ce",
+        "size_bytes": 10954432,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.99.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.99.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "982442e32ad8dd3f0bb3a30db74038da5f71fd9bf1a865cc71da8ea5d4ec71ec",
+        "size_bytes": 5232532,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.99.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.99.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "b22c09ab9e258ec5571da170d88bd1624a4ea602e6d70d95720c5b47494cadce",
+        "size_bytes": 2484024,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.99.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.99.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "91a6db5668c08ee68e330e5b0fda27c11b79b90592627e89f7c5db12af2ff0ba",
+        "size_bytes": 41019060,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.99.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.99.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "2ff05ff9c08a90861e7f6e4065b40a8b87463b4576186fd613871c3e37f2091f",
+        "size_bytes": 84098960,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.99.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.99.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "109b074225bf5b9ea3820890876bfdf4ed161adbfaf94b2b4b5984c85ee5d958",
+        "size_bytes": 31563228,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.99.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.99.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "53f3521949404d595efb06a55c12c5658d4ed1c75566f33d3d514eaebe70bd8a",
+        "size_bytes": 10954816,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.99.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.99.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "458339712a058e52cc4522ff9ef8b59cd1ea1340312216cd94194c464a3f6dc5",
+        "size_bytes": 5254436,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.99.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.99.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "e3b36c4c7ec3486c059d8067ff48787676612007123aad7a4e8ec12c48ee9ba2",
+        "size_bytes": 2488800,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.99.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.99.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "8429c5117debfb45c22cf2f97712ef00e0e94976c96cf92f661974a458ca7e84",
+        "size_bytes": 41066868,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.100.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.100.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "f1d0b1dec81dab6f523cd098507763487b0d4bd7fd2c87582f154128719be03b",
+        "size_bytes": 84955936,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.100.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.100.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "4591b6486594ded52ecd6135db95bf9355bbd3ca7a380888b141528bbcf9a5d4",
+        "size_bytes": 31283108,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.100.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.100.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "7e29ce07d7c6e92d1826870575ba27d57fff6cb3e754aa57d99099cb88fab35d",
+        "size_bytes": 10946408,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.100.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.100.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "0d18df3bff6c852ef8243727fed075ecb33dbf93b8ab8c138c2f45e3f270102a",
+        "size_bytes": 5353304,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.100.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.100.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "4c9389e4722b16499e5d47d89837ec84a4ef755f105ed2a84c038156064e01ab",
+        "size_bytes": 2524496,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.100.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.100.0-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "2c84cada1aef73339b1a2d101a35cd78d71072c8f6a3921bf1abb852c3f42ad3",
+        "size_bytes": 41032592,
+        "runtime": "llvm-tools"
+      },
+      {
+        "version": "1.100.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustc-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "e8e8f0a79da23a7526aea34f2da59e96ea8f51e4ef5e5a3831f71f41e63a495e",
+        "size_bytes": 84930740,
+        "runtime": "rustc"
+      },
+      {
+        "version": "1.100.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "27c6ff8ce7d6a968dc98c74e0c214a92a1e7b61d7c2b027189040bc649a4bdc1",
+        "size_bytes": 31378852,
+        "runtime": "rust-std"
+      },
+      {
+        "version": "1.100.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/cargo-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "f0a81f7ea2e3238e85fadb3b9f5bc03111ed368697a04dd350567f6ed836d638",
+        "size_bytes": 10932160,
+        "runtime": "cargo"
+      },
+      {
+        "version": "1.100.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/clippy-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "b52b5e99cefde12a46f861c39f335a4fc441e5c56bddf1f4884536ebf29a6fd7",
+        "size_bytes": 5352208,
+        "runtime": "clippy"
+      },
+      {
+        "version": "1.100.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/rustfmt-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "26c96dbf9253c9be9c340233d91ca9e385095335fd8a97a2698373e188620461",
+        "size_bytes": 2524940,
+        "runtime": "rustfmt"
+      },
+      {
+        "version": "1.100.1",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://static.rust-lang.org/dist/llvm-tools-1.100.1-x86_64-unknown-linux-gnu.tar.xz",
+        "sha256": "0b5daa0ac9606041741552495a5bd8824623afe723a05d7f5deb657264c696bd",
+        "size_bytes": 41018148,
+        "runtime": "llvm-tools"
+      }
     ]
   }
 }

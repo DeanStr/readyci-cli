@@ -118,6 +118,11 @@ func reconcileSetupEnvironment(options setupOptions, cfg config.ProjectConfig, r
 				setupOpaqueEntrypoints(".", tests),
 			), report.Check),
 		)
+		if plan.Options.Container != "" {
+			for i := range environment.Unresolved {
+				environment.Unresolved[i].describeJobContainerRuntime(plan.Options.Container)
+			}
+		}
 	}
 	environment.NetworkReview = describeSetupNetwork(options, cfg, report, commands)
 	if plan != nil {
@@ -195,11 +200,13 @@ func reconcileSetupEnvironment(options setupOptions, cfg config.ProjectConfig, r
 	}
 }
 
-// setupImportedWorkflowUnresolved returns what the upstream job a check was
-// imported from declares but the check does not apply. Everything else is
-// derived from the check itself. The job is re-read on every preview instead
-// of being saved, so a proposal and its saved configuration report the same
-// items and a changed workflow reports its current ones.
+// setupImportedWorkflowUnresolved returns what the upstream job a check stands
+// for declares but the check does not apply. Everything else is derived from
+// the check itself. A check names its job in imported_from, whether setup
+// imported it or someone translated the job by hand. The job is re-read on
+// every preview instead of being saved, so a proposal and its saved
+// configuration report the same items and a changed workflow reports its
+// current ones.
 func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, report *setupReport, requirements map[string]string) []setupUnresolvedItem {
 	if report.ImportScope != nil {
 		// The configuration is this run's import proposal; its candidate was
@@ -209,7 +216,7 @@ func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, repo
 	}
 	imported := check.ImportedFrom
 	if imported == nil {
-		return nil // A hand-written check names no upstream job.
+		return nil // The check names no upstream job.
 	}
 	// Re-read without the recorded pins: each pin is checked against the
 	// check below instead of being trusted.
@@ -218,11 +225,14 @@ func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, repo
 			return setupImportedJobUnresolved(candidate, imported.RuntimePins, requirements, report.Check)
 		}
 	}
-	// The workflow or job is gone, was renamed, or no longer looks like a
-	// verification job. The saved check still runs exactly as written and the
-	// rest of its review still applies, so there are no upstream declarations
-	// to report and no reason to fail the preview.
-	return nil
+	// The workflow or job is gone, was renamed, no longer looks like a
+	// verification job, or the ID was never right. The check still runs exactly
+	// as written, so this is a review item rather than a failure. Staying
+	// silent would let a stale or mistyped ID switch the comparison off.
+	return setupUnresolvedForCheck([]setupUnresolvedItem{{
+		Kind: setupUnresolvedUpstreamJobNotFound, Subject: imported.Candidate, Source: "checks." + report.Check + ".imported_from.candidate",
+		Detail: "checks." + report.Check + ".imported_from names " + strconv.Quote(imported.Candidate) + ", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --json --force, or remove imported_from when the check no longer stands for an upstream job.",
+	}}, report.Check)
 }
 
 // setupImportedJobUnresolved compares an import candidate's runtime

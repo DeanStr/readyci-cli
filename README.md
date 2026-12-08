@@ -345,7 +345,10 @@ and capability preflight when authenticated. It writes no files and starts no
 runs. Imported previews also include `import_scope`: the selected
 candidate plus other discovered verification jobs and variants that it does not
 cover. The saved check records the selected candidate in `imported_from`, and
-generated YAML comments retain the omitted IDs and blockers. Selecting
+generated YAML comments retain the omitted IDs and blockers. A check translated
+by hand can name its job in `imported_from.candidate` too; previews then compare
+that job's runtime declarations with it, and report `upstream_job_not_found`
+when the ID matches no current job. Selecting
 one candidate does not establish complete upstream or repository test coverage.
 Printing a selected configuration requires no sign-in and writes no files.
 
@@ -424,8 +427,9 @@ and test feedback from the intended command in the intended environment. Static
 inspection and the capability preflight establish only the first two. The
 preview's `environment.unresolved` list names what remains unconfirmed, with a
 `kind` (`runtime_declaration_not_applied`, `runtime_family_unsupported`,
-`opaque_entrypoint` or `dependency_preparation_unknown`), `check`, `subject`,
-`source`, optional `declared` value and `detail`. The same item produces the
+`opaque_entrypoint`, `dependency_preparation_unknown` or
+`upstream_job_not_found`), `check`, `subject`, `source`, optional `declared`
+value and `detail`. The same item produces the
 configuration comment and preview note, and selected import candidates carry
 it as `unresolved`. `environment.status` is `ready` only when the runner is
 compatible and nothing is unresolved; otherwise it is `review_required`, while

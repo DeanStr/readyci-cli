@@ -11,6 +11,16 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 )
 
+func TestLocalGuestCapabilityFailurePreservesTheRunnerRemedy(t *testing.T) {
+	code := 1
+	reason := "worker capability mismatch: run command too long for this guest image (131073 bytes); select a runner image with guest capability long-command-v1 for commands over 131071 bytes"
+	analysis := localAnalyzeRunFailure(preflightapi.StatusFailed, "go test ./...", &code, nil, reason)
+	if analysis.Classification != preflightapi.ClassificationWorkerCapabilityMismatch || analysis.AgentAction != preflightapi.AgentActionWaitOrReportInfra ||
+		!strings.Contains(analysis.Summary, "long-command-v1") {
+		t.Fatalf("local capability diagnosis: %+v", analysis)
+	}
+}
+
 func TestAgentExplainPreservesHostedEnvironmentFailure(t *testing.T) {
 	exitCode := 78
 	detail := preflightapi.RunDetail{

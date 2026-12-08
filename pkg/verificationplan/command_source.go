@@ -34,6 +34,7 @@ func commandSourceForRun(options RunSpec) *preflightapi.RunCommandSource {
 		CacheKeyFiles:            append([]string(nil), options.CacheKeyFiles...),
 		CacheRuntimeRequirements: preflightapi.CloneRuntimeRequirements(cacheRequirements),
 		CacheDependencyCheck:     options.CacheDependencyCheck,
+		CacheContainer:           options.CacheContainer,
 		KeepFailed:               options.KeepFailed,
 	}
 }
@@ -50,6 +51,7 @@ func runSpecForCommandSource(source preflightapi.RunCommandSource) RunSpec {
 		CacheKeyFiles:            append([]string(nil), source.CacheKeyFiles...),
 		CacheRuntimeRequirements: preflightapi.CloneRuntimeRequirements(source.CacheRuntimeRequirements),
 		CacheDependencyCheck:     source.CacheDependencyCheck,
+		CacheContainer:           source.CacheContainer,
 		KeepFailed:               source.KeepFailed,
 	}
 }
@@ -63,11 +65,14 @@ var ErrInvalidCommandSource = errors.New("invalid command source")
 func ValidateSecretCommandSource(name string, run RunSpec) error {
 	requested := true
 	run.SecretsRequested = &requested
+	if err := validateJobContainer(run); err != nil {
+		return fmt.Errorf("check %q requests secrets: %w: %w", name, ErrInvalidCommandSource, err)
+	}
 	source := commandSourceForRun(run)
 	if source == nil {
 		return nil
 	}
-	if _, err := normalizeCommandSource(*source); err != nil {
+	if err := validateCommandSource(*source); err != nil {
 		return fmt.Errorf("check %q requests secrets: %w: %w", name, ErrInvalidCommandSource, err)
 	}
 	return nil
@@ -80,7 +85,7 @@ func ValidateSecretCommandSource(name string, run RunSpec) error {
 // alike; normalizing twice would not be idempotent for every path. The script
 // grows in proportion to the source.
 func RenderCommandSource(source preflightapi.RunCommandSource) (string, error) {
-	if _, err := normalizeCommandSource(source); err != nil {
+	if err := validateCommandSource(source); err != nil {
 		return "", err
 	}
 	options := runSpecForCommandSource(source)
@@ -102,6 +107,16 @@ func RenderCommandSource(source preflightapi.RunCommandSource) (string, error) {
 // the normalized definition, not the rendered script, so wrapper changes do
 // not invalidate approvals.
 func SecretCommandSourceHash(source preflightapi.RunCommandSource) (string, error) {
+	if err := validateNewCommandSourceExecution(source); err != nil {
+		return "", err
+	}
+	return AcceptedSecretCommandSourceHash(source)
+}
+
+// AcceptedSecretCommandSourceHash identifies the validated source in a sealed
+// plan. Retried attempts must retain its identity across changes to admission
+// policy. New submissions must first validate and render the source.
+func AcceptedSecretCommandSourceHash(source preflightapi.RunCommandSource) (string, error) {
 	normalized, err := normalizeCommandSource(source)
 	if err != nil {
 		return "", err
@@ -120,15 +135,24 @@ func SecretCommandSourceHash(source preflightapi.RunCommandSource) (string, erro
 // proportional to the request that carried it.
 const MaxCommandSourcePhaseCommands = preflightapi.MaxRunSteps
 
-// normalizeCommandSource keeps only differences that change what renders.
-// Rendering and hashing both start from it, and it rejects a source before
-// any rendering work that could never match a submitted command.
-func normalizeCommandSource(source preflightapi.RunCommandSource) (preflightapi.RunCommandSource, error) {
-	if len(source.Steps) != 0 {
-		if err := preflightapi.ValidateRunSteps(source.Steps); err != nil {
-			return preflightapi.RunCommandSource{}, err
-		}
+func validateNewCommandSourceExecution(source preflightapi.RunCommandSource) error {
+	if err := preflightapi.ValidateRunSteps(source.Steps); err != nil {
+		return err
 	}
+	return preflightapi.ValidateSharedRuntimeToolchain(source.CacheRuntimeRequirements)
+}
+
+func validateCommandSource(source preflightapi.RunCommandSource) error {
+	if err := validateNewCommandSourceExecution(source); err != nil {
+		return err
+	}
+	_, err := normalizeCommandSource(source)
+	return err
+}
+
+// normalizeCommandSource defines the canonical representation shared by
+// rendering and hashing. Submission policy is checked before rendering.
+func normalizeCommandSource(source preflightapi.RunCommandSource) (preflightapi.RunCommandSource, error) {
 	for phase, commands := range map[string][]string{"prepare": source.Prepare, "post": source.Post, "always": source.Always} {
 		if len(commands) > MaxCommandSourcePhaseCommands {
 			return preflightapi.RunCommandSource{}, fmt.Errorf("%s must contain at most %d commands", phase, MaxCommandSourcePhaseCommands)
@@ -148,9 +172,14 @@ func normalizeCommandSource(source preflightapi.RunCommandSource) (preflightapi.
 	if err != nil {
 		return preflightapi.RunCommandSource{}, err
 	}
-	requirements, err := preflightapi.NormalizeRuntimeRequirements(source.CacheRuntimeRequirements)
+	requirements, err := preflightapi.CanonicalRuntimeRequirements(source.CacheRuntimeRequirements)
 	if err != nil {
 		return preflightapi.RunCommandSource{}, err
+	}
+	// Hashed into the cache namespace like the dependency check name, and
+	// held to the form the configuration field it comes from must have.
+	if source.CacheContainer != "" && !preflightapi.ValidJobContainerImage(source.CacheContainer) {
+		return preflightapi.RunCommandSource{}, errors.New("cache_container must name an image by digest: NAME[:TAG]@sha256:HEX")
 	}
 	normalized := preflightapi.RunCommandSource{
 		Command:                  strings.TrimSpace(source.Command),
@@ -164,6 +193,7 @@ func normalizeCommandSource(source preflightapi.RunCommandSource) (preflightapi.
 		CacheRuntimeRequirements: requirements,
 		// The cache namespace hashes this name untrimmed.
 		CacheDependencyCheck: source.CacheDependencyCheck,
+		CacheContainer:       source.CacheContainer,
 		KeepFailed:           source.KeepFailed,
 	}
 	if (normalized.Command == "") == (len(normalized.Steps) == 0) {
@@ -194,7 +224,7 @@ func SecretApprovalCommandHash(run preflightapi.CreateRunRequest) (string, error
 }
 
 func commandSourceContainsNUL(source preflightapi.RunCommandSource) bool {
-	values := []string{source.Command, source.CacheDependencyCheck}
+	values := []string{source.Command, source.CacheDependencyCheck, source.CacheContainer}
 	values = append(values, source.Prepare...)
 	values = append(values, source.Post...)
 	values = append(values, source.Always...)

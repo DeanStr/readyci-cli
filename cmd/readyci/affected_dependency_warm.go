@@ -179,6 +179,8 @@ func specializedDependencyWarmRunPlans(template checkRunPlan, resolvedPlans []ve
 		plan := template
 		plan.DependencyWarmTargets = append([]string(nil), resolved.DependencyWarmTargets...)
 		plan.Options.CacheDependencyCheck = resolved.Run.CacheDependencyCheck
+		plan.Options.CacheContainer = resolved.Run.CacheContainer
+		plan.Options.CacheRuntimeRequirements = preflightapi.CloneRuntimeRequirements(resolved.Run.CacheRuntimeRequirements)
 		plan.Options.RuntimeRequirements = preflightapi.CloneRuntimeRequirements(resolved.Run.RuntimeRequirements)
 		plan.Options.EnvironmentRequirements = preflightapi.CloneEnvironmentRequirements(resolved.Run.EnvironmentRequirements)
 		plan.Options.CacheMode = resolved.Run.CacheMode

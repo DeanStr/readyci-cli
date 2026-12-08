@@ -131,14 +131,16 @@ func ConfigFieldMetadata() []ConfigField {
 		field(ScopeCheck, "network_allowlist", "checks.<name>.network_allowlist", "Check-level network allowlist.", ""),
 		field(ScopeCheck, "docker", "checks.<name>.docker", "Enable Docker for this check.", ""),
 		field(ScopeCheck, "browser", "checks.<name>.browser", "Install browser binaries before this check; operating-system libraries must be provided by the runner image.", ""),
+		field(ScopeCheck, "env", "checks.<name>.env", "Literal environment shared by the check's commands. Matrix and step values override it.", ""),
+		field(ScopeCheck, "container", "checks.<name>.container", "Run this check's commands inside this image, named by digest. The image must already be in the project's cache; a dependency check with the same field pulls it.", ""),
 		field(ScopeCheck, "services", "checks.<name>.services", "Named services attached to this check.", ""),
 		field(ScopeCheck, "worker_selector", "checks.<name>.worker_selector", "Worker labels required by this check.", ""),
 		field(ScopeCheck, "keep_failed", "checks.<name>.keep_failed", "Retain failed workspaces/artifacts for inspection.", "false"),
 		field(ScopeCheck, "artifact_paths", "checks.<name>.artifact_paths", "Check-level artifact path globs.", ""),
 		field(ScopeCheck, "outputs", "checks.<name>.outputs", "Check outputs that Ready CI should preserve for review.", ""),
-		field(ScopeCheck, "imported_from", "checks.<name>.imported_from", "Setup import that generated this check; setup previews re-read its current workflow selectors and execution ignores it.", ""),
+		field(ScopeCheck, "imported_from", "checks.<name>.imported_from", "Upstream job this check stands for, written by setup for an import or by hand for a translation; setup previews compare the job's current runtime declarations with the check and execution ignores it.", ""),
 
-		field(ScopeImportedFrom, "candidate", "checks.<name>.imported_from.candidate", "Import candidate ID from readyci setup --preview --json.", ""),
+		field(ScopeImportedFrom, "candidate", "checks.<name>.imported_from.candidate", "Import candidate ID from readyci setup --preview --json; a preview reports an ID that matches no current job.", ""),
 		field(ScopeImportedFrom, "runtime_pins", "checks.<name>.imported_from.runtime_pins", "Numeric runtime choices given with setup --runtime for this import.", ""),
 
 		field(ScopeStep, "name", "checks.<name>.steps[].name", "Step name.", ""),

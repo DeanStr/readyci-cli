@@ -11,6 +11,49 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 )
 
+func TestRunEnvFieldSeparatorPreservesPhaseFailures(t *testing.T) {
+	for name, spec := range map[string]RunSpec{
+		"command": {Command: "false"},
+		"prepare": {PrepareCommands: []string{"false", "true"}, Command: "true"},
+		"post":    {Command: "true", PostCommands: []string{"false", "true"}},
+		"always":  {Command: "true", AlwaysCommands: []string{"false", "true"}},
+		"step":    {Steps: []preflightapi.RunStepSpec{{Name: "test", Command: "false"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec.Env = map[string]string{"IFS": "1"}
+			command, err := CommandForRunSpec(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output, err := exec.Command("bash", "-c", command).CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Fatalf("exit = %v, want 1\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestRunEnvFailsBeforeExecutingWithTheWrongValue(t *testing.T) {
+	for name, spec := range map[string]RunSpec{
+		"check": {Env: map[string]string{"UID": "49123"}, Command: "echo ran-authored-command"},
+		"step": {Env: map[string]string{"MODE": "ci"}, Steps: []preflightapi.RunStepSpec{
+			{Name: "test", Env: map[string]string{"UID": "49123"}, Command: "echo ran-authored-command"},
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			command, err := CommandForRunSpec(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output, err := exec.Command("bash", "-c", command).CombinedOutput()
+			if err == nil || strings.Contains(string(output), "ran-authored-command") {
+				t.Fatalf("readonly assignment did not stop the authored command: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
 func TestBuildRemoteCommandAddsCacheAndFailedRetention(t *testing.T) {
 	command, err := buildCommand(commandPhases{
 		Prepare: []string{"scripts/bootstrap-web-deps.sh"},
@@ -39,7 +82,7 @@ func TestBuildRemoteCommandAddsCacheAndFailedRetention(t *testing.T) {
 		"skipped failed workspace cache retention because /cache has less than 1 GiB available",
 		preflightapi.FailedWorkspaceCacheRetentionOutOfSpaceMessage,
 		"skipped failed workspace artifact because the workspace filesystem has less than 1 GiB available",
-		"exit $__preflight_status",
+		`exit "$__preflight_status"`,
 	} {
 		if !strings.Contains(command, want) {
 			t.Fatalf("remote command missing %q:\n%s", want, command)

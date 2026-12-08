@@ -125,6 +125,12 @@ func DependencyWarmPlansForTargets(warmPlan CheckPlan, targets []CheckPlan) ([]C
 	for _, runnerSize := range runnerSizes {
 		group := groups[runnerSize]
 		placement := group.placement
+		if warmPlan.Run.Container != "" && !placement.requiresDockerCapability {
+			warmImage := defaultString(strings.TrimSpace(warmPlan.Run.Image), preflightapi.DefaultImage)
+			if warmImage != placement.image {
+				return nil, fmt.Errorf("containerized dependency check %q needs Docker on runner image %q; set its native consumers to that runner image to share the cache lane", warmPlan.Name, warmImage)
+			}
+		}
 		if err := placement.mergeWorkerSelector(warmPlan.Name, warmSelector); err != nil {
 			return nil, err
 		}
@@ -143,7 +149,10 @@ func DependencyWarmPlansForTargets(warmPlan CheckPlan, targets []CheckPlan) ([]C
 			plan.Run.Image = placement.image
 			plan.Run.RunnerSize = placement.runnerSize
 			plan.Run.WorkerSelector = copyStringMap(placement.workerSelector)
-			plan.Run.RuntimeRequirements = preflightapi.CloneRuntimeRequirements(runtimeGroup.requirements)
+			plan.Run.CacheRuntimeRequirements = preflightapi.CloneRuntimeRequirements(runtimeGroup.requirements)
+			if plan.Run.Container == "" {
+				plan.Run.RuntimeRequirements = preflightapi.CloneRuntimeRequirements(runtimeGroup.requirements)
+			}
 			plan.Run.EnvironmentRequirements, err = preflightapi.NormalizeEnvironmentRequirements(warmPlan.Run.EnvironmentRequirements)
 			if err != nil {
 				return nil, err
@@ -198,7 +207,7 @@ func dependencyWarmPlacementForTarget(target CheckPlan) (dependencyWarmPlacement
 		region:                   region,
 		image:                    defaultString(strings.TrimSpace(target.Run.Image), preflightapi.DefaultImage),
 		runnerSize:               defaultString(strings.TrimSpace(target.Run.RunnerSize), preflightapi.DefaultRunnerSize),
-		requiresDockerCapability: target.Run.Docker || len(target.Run.Services) > 0,
+		requiresDockerCapability: target.Run.Docker || len(target.Run.Services) > 0 || selector[preflightapi.DockerCapabilitySystemLabel] == "true",
 		workerSelector:           selector,
 	}, nil
 }

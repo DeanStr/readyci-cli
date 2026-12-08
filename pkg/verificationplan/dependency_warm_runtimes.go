@@ -55,9 +55,24 @@ func mergeDependencyWarmRequirements(left, right map[string]string) (map[string]
 	if err != nil {
 		return nil, err
 	}
+	for _, side := range [][2]map[string]string{{left, right}, {right, left}} {
+		declared, other := side[0], side[1]
+		if declared["cargo"] == "installed" && declared["rust"] == "" && other["rust"] != "" && other["rust"] != "installed" {
+			return nil, fmt.Errorf("standalone cargo: installed cannot share a dependency cache with numeric rust %q", other["rust"])
+		}
+	}
+	// A Cargo declaration paired with Rust accepts the Cargo shipped in
+	// that toolchain. A standalone installed Cargo selects the image default.
+	bundledCargo := (left["cargo"] == "installed" && left["rust"] != "") || (right["cargo"] == "installed" && right["rust"] != "")
 	// Repeated consumers must not exhaust the bounded comparator grammar.
 	for name, value := range right {
 		if previous := left[name]; previous != "" {
+			// "installed" selects the image default. A numeric constraint can
+			// select another release, and the planner has no image inventory
+			// with which to prove the default satisfies that constraint.
+			if previous != value && (previous == "installed" || value == "installed") && !(name == "cargo" && bundledCargo) {
+				return nil, fmt.Errorf("cannot combine installed and numeric %s requirements across dependency preparation and its consumer", name)
+			}
 			if preflightapi.RuntimeRequirementImplies(previous, value) {
 				delete(right, name)
 			} else if preflightapi.RuntimeRequirementImplies(value, previous) {
@@ -66,6 +81,23 @@ func mergeDependencyWarmRequirements(left, right map[string]string) (map[string]
 		}
 	}
 	return preflightapi.MergeRuntimeRequirements(left, right)
+}
+
+// Consumer runtimes inherit the constraints used to prepare their cache. Rust
+// and Cargo execute from one toolchain, so either declaration selects both
+// constraints when preparation supplied them.
+func preparedConsumerRuntimes(declared, prepared map[string]string) map[string]string {
+	if len(declared) == 0 {
+		return nil
+	}
+	usesRust := declared["rust"] != "" || declared["cargo"] != ""
+	selected := make(map[string]string, len(declared))
+	for name, required := range prepared {
+		if declared[name] != "" || usesRust && (name == "rust" || name == "cargo") {
+			selected[name] = required
+		}
+	}
+	return selected
 }
 
 func (group dependencyWarmRuntimeGroup) key() string {

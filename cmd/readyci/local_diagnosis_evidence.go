@@ -364,21 +364,9 @@ func localPathHasParentTraversal(path string) bool {
 	return diagnosiscommon.PathHasParentTraversal(path)
 }
 
+// localReadyCIConfigFailureText applies the rule the service also uses.
 func localReadyCIConfigFailureText(commandLower, analysisLower string) bool {
-	configFailure := localContainsAny(analysisLower, "yaml:", "invalid config", "unknown config key", ".readyci.yml", ".readyci.yaml")
-	if !configFailure {
-		return false
-	}
-	if localContainsAny(analysisLower, ".readyci.yml", ".readyci.yaml") ||
-		localContainsAny(commandLower, "readyci config", "preflight config", "readyci setup", "preflight setup") {
-		return true
-	}
-	for _, line := range strings.Split(analysisLower, "\n") {
-		if localContainsAny(line, "readyci", "preflight") && localContainsAny(line, "invalid config", "yaml:", "unknown config key") {
-			return true
-		}
-	}
-	return false
+	return diagnosiscommon.ReadyCIConfigFailureText(commandLower, analysisLower)
 }
 
 func localSummarySupportsClassification(kind, summary string) bool {

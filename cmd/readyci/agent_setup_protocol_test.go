@@ -37,7 +37,7 @@ func TestAgentSkillSetupProtocolMatchesTheCLI(t *testing.T) {
 	for _, want := range []string{
 		"readyci setup --preview --json", "readyci setup --candidate ID --write-config", "--force",
 		"readyci config validate", "readyci check --dry-run --json CHECK", "readyci check --json CHECK",
-		"Prove that tests ran", "readyci runs tests --json RUN_ID", "Never skip or delete tests",
+		"ubuntu-24.04-ci-docker", "runtime_requirements", "browser", "Prove that tests ran", "readyci runs tests --json RUN_ID", "Never skip or delete tests",
 		"readyci project policy propose --file .readyci.yml", "uncommitted",
 	} {
 		if !strings.Contains(section, want) {

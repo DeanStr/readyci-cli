@@ -1,0 +1,7 @@
+set -eu
+printf '%s\n' "$1" >> trace
+case "$1" in
+  prepare) test "${FAIL_PREPARE:-}" != yes || exit 19; printf ready > prepared ;;
+  full|smoke) printf '%s' "$1" > suite; test "${FAIL_SUITE:-}" != yes || exit 7 ;;
+  completed) printf done > completed ;;
+esac

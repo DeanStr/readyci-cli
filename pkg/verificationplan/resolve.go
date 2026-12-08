@@ -51,6 +51,15 @@ type RunSpec struct {
 	CachePaths               []string
 	CacheKeyFiles            []string
 	KeepFailed               bool
+	// Container is the image a job container runs the check's commands in, and
+	// ContainerPull whether this check may fetch it. Both are rendered into the
+	// command, never sent as run API fields.
+	Container     string `json:"-"`
+	ContainerPull bool   `json:"-"`
+	// CacheContainer is the image that prepares this check's cached paths: its
+	// dependency check's, or its own when it has none. It is part of the cache
+	// identity the two share.
+	CacheContainer string `json:"-"`
 }
 
 // ResolveOptions are the caller-supplied overrides applied while resolving a
@@ -204,22 +213,41 @@ func ResolveCheck(name string, cfg config.ProjectConfig, options ResolveOptions)
 		return CheckPlan{}, fmt.Errorf("check %q dependency_check requires a persistent cache lane", name)
 	}
 	if warm, exists := cfg.Checks[dependencyCheck]; exists && strings.TrimSpace(cache.mode) != "ephemeral" && len(cache.paths) > 0 {
+		if check.Container != "" && preflightapi.CanonicalJobContainerImage(warm.Container) != preflightapi.CanonicalJobContainerImage(check.Container) {
+			return CheckPlan{}, fmt.Errorf("check %q shares cache.paths with dependency check %q: a containerized consumer requires the same job image repository and digest", name, dependencyCheck)
+		}
 		cacheRuntimeRequirements, err = mergeDependencyWarmRequirements(warm.RuntimeRequirements, runtimeRequirements)
 		if err != nil {
 			return CheckPlan{}, fmt.Errorf("check %q dependency preparation runtimes: %w", name, err)
 		}
 		// Only declared consumer runtimes execute again. The cache identity
 		// additionally retains SDKs used exclusively during preparation.
-		for runtime := range runtimeRequirements {
-			runtimeRequirements[runtime] = cacheRuntimeRequirements[runtime]
-		}
+		runtimeRequirements = preparedConsumerRuntimes(runtimeRequirements, cacheRuntimeRequirements)
 	}
 	cacheDependencyCheck := dependencyCheck
+	for _, variant := range variants {
+		if err := preflightapi.ValidateRuntimeEnv(runtimeRequirements, mergeStringMaps(check.Env, variant.Env), steps); err != nil {
+			return CheckPlan{}, fmt.Errorf("check %q: %w", name, err)
+		}
+	}
 	if config.IsDependencyCheck(cfg, name) {
 		cacheDependencyCheck = name
 	}
 	if cacheDependencyCheck == config.DefaultDependencyCheck {
 		cacheDependencyCheck = ""
+	}
+	if check.Container != "" {
+		// What these would set up lives on the runner, outside the image.
+		if check.Browser != "" {
+			return CheckPlan{}, fmt.Errorf("check %q: container cannot be combined with browser", name)
+		}
+		if err := validateJobContainer(RunSpec{Container: check.Container, Docker: effectiveDocker, RuntimeRequirements: runtimeRequirements, CacheMode: cache.mode, CachePaths: cache.paths}); err != nil {
+			return CheckPlan{}, fmt.Errorf("check %q: %w", name, err)
+		}
+	}
+	cacheContainer := check.Container
+	if warm, exists := cfg.Checks[dependencyCheck]; exists && dependencyCheck != "" {
+		cacheContainer = warm.Container
 	}
 	prepareCommands := append([]string(nil), check.Prepare...)
 	prepareCommands = append(prepareCommands, browserPrepare...)
@@ -234,6 +262,7 @@ func ResolveCheck(name string, cfg config.ProjectConfig, options ResolveOptions)
 		RegionDefaulted:  identity.regionDefaulted,
 		DiagnosticRegion: preflightapi.NormalizeRegion(identity.region),
 		Run: RunSpec{
+			Env:                      copyStringMap(check.Env),
 			EnvironmentRequirements:  environmentRequirements,
 			CacheRuntimeRequirements: cacheRuntimeRequirements,
 			CacheDependencyCheck:     cacheDependencyCheck,
@@ -266,6 +295,9 @@ func ResolveCheck(name string, cfg config.ProjectConfig, options ResolveOptions)
 			CachePaths:               cache.paths,
 			CacheKeyFiles:            cache.keyFiles,
 			KeepFailed:               check.KeepFailed || options.KeepFailed,
+			Container:                check.Container,
+			ContainerPull:            check.Container != "" && config.IsDependencyCheck(cfg, name),
+			CacheContainer:           cacheContainer,
 		},
 	}, nil
 }

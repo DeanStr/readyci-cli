@@ -5,6 +5,10 @@ import (
 	"slices"
 )
 
+// MaxExecStringBytes is Linux MAX_ARG_STRLEN on the supported guest. Each
+// argument and each KEY=VALUE environment entry includes its terminating NUL.
+const MaxExecStringBytes = 32 * 4096
+
 // EnvironmentCapabilityProbeVersion binds the fixed probe definitions used by
 // acceptance and by fresh preparation inside a guest.
 const EnvironmentCapabilityProbeVersion = "readyci.environment_probe.v1"

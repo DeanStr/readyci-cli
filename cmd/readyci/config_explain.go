@@ -105,6 +105,8 @@ type configExplainCheckReport struct {
 	SyncReviewedFixtures    []syncbundle.ReviewedFixture `json:"sync_reviewed_fixtures,omitempty"`
 	IncludeUntracked        bool                         `json:"include_untracked"`
 	Docker                  bool                         `json:"docker"`
+	Env                     map[string]string            `json:"env,omitempty"`
+	Container               string                       `json:"container,omitempty"`
 	Services                []string                     `json:"services,omitempty"`
 	WorkerSelector          map[string]string            `json:"worker_selector,omitempty"`
 	When                    *checkWhenReport             `json:"when,omitempty"`
@@ -242,6 +244,8 @@ func buildConfigExplainReport(cfg config.ProjectConfig, configPath string) confi
 			SyncExclude:        append([]string(nil), plan.Options.SyncExclude...), SyncReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), plan.Options.SyncReviewedFixtures...),
 			IncludeUntracked:        includeUntrackedValue(plan.Options.IncludeUntracked),
 			Docker:                  plan.Options.Docker,
+			Env:                     copyStringMap(plan.Options.Env),
+			Container:               plan.Options.Container,
 			Services:                append([]string(nil), plan.Services...),
 			RuntimeRequirements:     preflightapi.CloneRuntimeRequirements(plan.Options.RuntimeRequirements),
 			EnvironmentRequirements: preflightapi.CloneEnvironmentRequirements(plan.Options.EnvironmentRequirements),

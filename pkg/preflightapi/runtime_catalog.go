@@ -37,9 +37,12 @@ type runtimeArchiveKind struct {
 	url     func(version string) string
 }
 
+// complete providers hold every kind for every version: a version is one
+// toolchain made of all of them, not a primary archive with optional companions.
 type runtimeArchiveProviderSpec struct {
-	kinds  []runtimeArchiveKind
-	sha512 bool
+	kinds    []runtimeArchiveKind
+	sha512   bool
+	complete bool
 }
 
 // Adding a provider means adding its entry here and its catalog to the data file.
@@ -58,6 +61,17 @@ var runtimeArchiveProviderSpecs = map[string]runtimeArchiveProviderSpec{
 			return "https://" + PnpmRuntimeDownloadHost + "/@pnpm/exe.linux-x64/-/exe.linux-x64-" + version + ".tgz"
 		}},
 	}},
+	RustArchiveRuntimeProvider: {complete: true, kinds: rustRuntimeArchiveKindSpecs()},
+}
+
+func rustRuntimeArchiveKindSpecs() []runtimeArchiveKind {
+	kinds := make([]runtimeArchiveKind, 0, len(RustRuntimeArchiveKinds))
+	for _, kind := range RustRuntimeArchiveKinds {
+		kinds = append(kinds, runtimeArchiveKind{runtime: kind, url: func(version string) string {
+			return "https://" + RustRuntimeDownloadHost + "/dist/" + kind + "-" + version + "-x86_64-unknown-linux-gnu.tar.xz"
+		}})
+	}
+	return kinds
 }
 
 var (
@@ -65,6 +79,7 @@ var (
 	goRuntimeCatalog   = runtimeCatalogs[GoArchiveRuntimeProvider]
 	nodeRuntimeCatalog = runtimeCatalogs[NodeArchiveRuntimeProvider]
 	pnpmRuntimeCatalog = runtimeCatalogs[PnpmArchiveRuntimeProvider]
+	rustRuntimeCatalog = runtimeCatalogs[RustArchiveRuntimeProvider]
 )
 
 var (
@@ -118,6 +133,7 @@ func validateRuntimeArchiveCatalog(spec runtimeArchiveProviderSpec, archives []R
 		return fmt.Errorf("catalog is empty")
 	}
 	primaries := map[string]bool{}
+	kindsOfVersion := map[string]int{}
 	var previous runtimeVersion
 	previousRank := -1
 	for index, archive := range archives {
@@ -154,7 +170,15 @@ func validateRuntimeArchiveCatalog(spec runtimeArchiveProviderSpec, archives []R
 		} else if !primaries[archive.Version] {
 			return fmt.Errorf("%s %s has no %s archive of the same version", archive.Runtime, archive.Version, spec.kinds[0].runtime)
 		}
+		kindsOfVersion[archive.Version]++
 		previous, previousRank = version, rank
+	}
+	if spec.complete {
+		for version, count := range kindsOfVersion {
+			if count != len(spec.kinds) {
+				return fmt.Errorf("%s holds %d of the %d archives of one toolchain", version, count, len(spec.kinds))
+			}
+		}
 	}
 	return nil
 }

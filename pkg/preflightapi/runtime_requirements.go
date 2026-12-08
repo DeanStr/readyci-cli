@@ -3,6 +3,7 @@ package preflightapi
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -150,6 +151,19 @@ func parseRuntimeRequirement(value string) ([][]runtimeTerm, string, error) {
 // A bare major/minor selects that series; a full version selects the exact
 // advertised version. The installed keyword preserves the image default. Comparisons always use numeric three-part ordering.
 func NormalizeRuntimeRequirements(requirements map[string]string) (map[string]string, error) {
+	normalized, err := CanonicalRuntimeRequirements(requirements)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateSharedRuntimeToolchain(normalized); err != nil {
+		return nil, err
+	}
+	return normalized, nil
+}
+
+// CanonicalRuntimeRequirements normalizes each declared selector for request
+// identity. A receipt can predate today's shared-toolchain admission policy.
+func CanonicalRuntimeRequirements(requirements map[string]string) (map[string]string, error) {
 	if len(requirements) > len(runtimeNames) {
 		return nil, fmt.Errorf("too many runtime requirements")
 	}
@@ -179,6 +193,38 @@ func NormalizeRuntimeRequirements(requirements map[string]string) (map[string]st
 		return nil, nil
 	}
 	return result, nil
+}
+
+// ValidateSharedRuntimeToolchain checks that jointly selected rustc and cargo
+// can come from the same toolchain before a new request is admitted.
+func ValidateSharedRuntimeToolchain(requirements map[string]string) error {
+	rust, cargo := requirements["rust"], requirements["cargo"]
+	if rust == "" || cargo == "" || rust == "installed" || cargo == "installed" {
+		return nil
+	}
+	left, _, err := parseRuntimeRequirement(rust)
+	if err != nil {
+		return err
+	}
+	right, _, err := parseRuntimeRequirement(cargo)
+	if err != nil {
+		return err
+	}
+	if !runtimeRequirementsOverlap(left, right) {
+		return fmt.Errorf("runtime rust requires %s and runtime cargo requires %s, which have no common toolchain version", rust, cargo)
+	}
+	return nil
+}
+
+func runtimeRequirementsOverlap(left, right [][]runtimeTerm) bool {
+	for _, a := range left {
+		for _, b := range right {
+			if runtimeRequirementHasVersion([][]runtimeTerm{slices.Concat(a, b)}) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func compareRuntimeVersions(a, b runtimeVersion) int {
@@ -258,6 +304,74 @@ func RuntimeVersionSatisfies(version, requirement string) bool {
 	return false
 }
 
+// ValidateRuntimeEnv checks that declarative selectors preserve the runtime
+// selected by the worker, even when the image inventory is unknown.
+func ValidateRuntimeEnv(requirements map[string]string, env map[string]string, steps []RunStepSpec) error {
+	check := func(field string, values map[string]string) error {
+		if _, set := values["PATH"]; set && len(requirements) > 0 {
+			return fmt.Errorf("%s.PATH would replace the worker's search path for runtime_requirements", field)
+		}
+		if selector, set := values["NODE_VERSION"]; set && requirements["node"] != "" {
+			// The shim accepts a major or exact release with an optional v and .x.
+			number := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(selector), "v"), ".x")
+			version, err := parseRuntimeVersion(number)
+			if err != nil || version.String() != number || version.count == 2 || !RuntimeRequirementImplies(requirements["node"], number) {
+				return fmt.Errorf("%s.NODE_VERSION may override runtime_requirements.node %q; select the Node version in runtime_requirements", field, requirements["node"])
+			}
+		}
+		if home, set := values["JAVA_HOME"]; set && requirements["java"] != "" {
+			major := strings.TrimSuffix(strings.TrimPrefix(home, "/usr/lib/jvm/java-"), "-openjdk-amd64")
+			version, err := parseRuntimeVersion(major)
+			if err != nil || version.count != 1 || home != InstalledJavaHome(version.String()) || !RuntimeRequirementImplies(requirements["java"], major) {
+				return fmt.Errorf("%s.JAVA_HOME may override runtime_requirements.java %q; let the worker select JAVA_HOME", field, requirements["java"])
+			}
+		}
+		if required := requirements["go"]; required != "" {
+			if selector, set := values["GOTOOLCHAIN"]; set && selector != "local" {
+				number := strings.TrimPrefix(selector, "go")
+				version, err := parseRuntimeVersion(number)
+				if err != nil || version.count != 3 || selector != "go"+version.String() || !RuntimeRequirementImplies(required, number) {
+					return fmt.Errorf("%s.GOTOOLCHAIN may override runtime_requirements.go %q; use local or the exact selected Go toolchain", field, required)
+				}
+			}
+			if _, set := values["GOROOT"]; set {
+				return fmt.Errorf("%s.GOROOT may override runtime_requirements.go %q; let the worker select GOROOT", field, required)
+			}
+		}
+		if requirements["rust"] != "" || requirements["cargo"] != "" {
+			// An installed proxy may require a channel name. A downloaded
+			// release uses an absolute path. Only the worker knows that identity.
+			for _, variable := range []string{"RUSTUP_TOOLCHAIN", "RUSTUP_HOME", "RUSTC", "CARGO_BUILD_RUSTC"} {
+				if _, set := values[variable]; set {
+					return fmt.Errorf("%s.%s may override the selected Rust toolchain; let the worker set it", field, variable)
+				}
+			}
+			if auto, set := values["RUSTUP_AUTO_INSTALL"]; set && auto != "0" {
+				return fmt.Errorf("%s.RUSTUP_AUTO_INSTALL must be 0 with a Rust or Cargo runtime requirement", field)
+			}
+		}
+		return nil
+	}
+	if err := check("env", env); err != nil {
+		return err
+	}
+	for i, step := range steps {
+		if err := check(fmt.Sprintf("steps[%d].env", i), step.Env); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SelectedPythonPkgConfigEnv carries the alternate interpreter's metadata
+// directory from worker preparation to the native check and step shells.
+const SelectedPythonPkgConfigEnv = "__READYCI_PYTHON_PKGCONFIG_DIR"
+
+// InstalledJavaHome is the runner image's OpenJDK installation for a major release.
+func InstalledJavaHome(major string) string {
+	return "/usr/lib/jvm/java-" + major + "-openjdk-amd64"
+}
+
 func NormalizeRuntimeInventory(inventory RuntimeInventory) (RuntimeInventory, error) {
 	if len(inventory) > len(runtimeNames) {
 		return nil, fmt.Errorf("too many runtime inventory entries")
@@ -312,6 +426,39 @@ func NormalizeImageRuntimeInventory(inventories map[string]RuntimeInventory) (ma
 	return result, nil
 }
 
+// runtimePrefersImageDefault lists the families whose image default is
+// selected whenever it satisfies the requirement, so a range such as
+// python ">=3.9" keeps running on the interpreter the image uses for
+// unqualified commands, and installing another version in an image never
+// moves a requirement its default already satisfied. Only a requirement the
+// default cannot satisfy selects another installed version. Node predates
+// this rule and keeps selecting its highest satisfying installed version.
+var runtimePrefersImageDefault = map[string]bool{"python": true, "java": true}
+
+// selectInstalledRuntimeVersion selects one of the candidates, whose first
+// entry is the image default: the default for "installed" and for the families
+// above when it satisfies the requirement, otherwise the highest satisfying.
+func selectInstalledRuntimeVersion(name, requirement string, candidates []string) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	if requirement == "installed" || runtimePrefersImageDefault[name] && RuntimeVersionSatisfies(candidates[0], requirement) {
+		return candidates[0]
+	}
+	selected := ""
+	for _, candidate := range candidates {
+		if RuntimeVersionSatisfies(candidate, requirement) {
+			a, _ := parseRuntimeVersion(candidate)
+			b, _ := parseRuntimeVersion(selected)
+			if selected == "" || compareRuntimeVersions(a, b) > 0 {
+				selected = candidate
+			}
+		}
+	}
+	return selected
+}
+
+// SelectRuntimeVersions selects one installed version for each requirement.
 func SelectRuntimeVersions(requirements map[string]string, inventory RuntimeInventory) (map[string]string, error) {
 	normalized, err := NormalizeRuntimeRequirements(requirements)
 	if err != nil {
@@ -322,23 +469,25 @@ func SelectRuntimeVersions(requirements map[string]string, inventory RuntimeInve
 		if _, _, pinned := PackageManagerIntegrityRequirement(requirement); pinned {
 			return nil, fmt.Errorf("runtime %s requires distribution integrity verification; installed version inventory cannot prove %s", name, requirement)
 		}
-		if requirement == "installed" && len(inventory[name]) > 0 {
-			result[name] = inventory[name][0]
-			continue
-		}
-		for _, candidate := range inventory[name] {
-			if RuntimeVersionSatisfies(candidate, requirement) {
-				current := result[name]
-				a, _ := parseRuntimeVersion(candidate)
-				b, _ := parseRuntimeVersion(current)
-				if current == "" || compareRuntimeVersions(a, b) > 0 {
-					result[name] = candidate
-				}
-			}
-		}
-		if result[name] == "" {
+		if result[name] = selectInstalledRuntimeVersion(name, requirement, inventory[name]); result[name] == "" {
 			return nil, fmt.Errorf("runtime %s requires %s; selected image advertises %v", name, requirement, inventory[name])
 		}
+	}
+	if rust, cargo := result["rust"], result["cargo"]; rust != "" && cargo != "" && rust != cargo {
+		var common []string
+		for _, version := range inventory["rust"] {
+			if normalized["rust"] == "installed" && version != rust {
+				continue
+			}
+			if slices.Contains(inventory["cargo"], version) && RuntimeVersionSatisfies(version, normalized["cargo"]) {
+				common = append(common, version)
+			}
+		}
+		selected := selectInstalledRuntimeVersion("rust", normalized["rust"], common)
+		if selected == "" {
+			return nil, fmt.Errorf("runtime rust requires %s and cargo requires %s; selected image advertises no common matching release", normalized["rust"], normalized["cargo"])
+		}
+		result["rust"], result["cargo"] = selected, selected
 	}
 	return result, nil
 }
@@ -356,6 +505,11 @@ func RuntimeRequirementMismatchReasons(requirements map[string]string, inventory
 	sort.Strings(names)
 	for _, name := range names {
 		if _, err := SelectRuntimeVersions(map[string]string{name: normalized[name]}, inventory); err != nil {
+			reasons = append(reasons, err.Error())
+		}
+	}
+	if len(reasons) == 0 && normalized["rust"] != "" && normalized["cargo"] != "" {
+		if _, err := SelectRuntimeVersions(normalized, inventory); err != nil {
 			reasons = append(reasons, err.Error())
 		}
 	}

@@ -8,7 +8,7 @@ import (
 
 func TestParseCheckRejectsUnsupportedFields(t *testing.T) {
 	tests := []struct{ name, field, body string }{
-		{"check env", "env", "    command: echo test\n    env: {MSRV_FEATURES: minimal}\n"},
+		{"check env typo", "environ", "    command: echo test\n    environ: {MSRV_FEATURES: minimal}\n"},
 		{"command typo", "commmand", "    command: echo test\n    commmand: echo lost\n"},
 		{"step typo", "environ", "    steps:\n      - name: test\n        command: echo test\n        environ: {MODE: lost}\n"},
 		{"sync typo", "include_untrackd", "    command: echo test\n    sync: {include_untrackd: false}\n"},
@@ -16,7 +16,7 @@ func TestParseCheckRejectsUnsupportedFields(t *testing.T) {
 		{"condition typo", "brnach", "    command: echo test\n    when: {brnach: [main]}\n"},
 		{"output typo", "reviewabel", "    command: echo test\n    outputs: {reviewabel: [report.txt]}\n"},
 		{"fixture typo", "sha265", "    command: echo test\n    sync:\n      reviewed_fixtures:\n        - path: fixtures/.env\n          sha265: ignored\n"},
-		{"merged unknown check", "env", "    <<: {command: echo test, env: {MODE: lost}}\n"},
+		{"merged unknown check", "environ", "    <<: {command: echo test, environ: {MODE: lost}}\n"},
 		{"quoted merge key", "<<", "    command: echo test\n    '<<': {command: echo lost}\n"},
 		{"merged nested typo", "szie", "    command: echo test\n    cache:\n      <<: {szie: 10GiB}\n"},
 	}

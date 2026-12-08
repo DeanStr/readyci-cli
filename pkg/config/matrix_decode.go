@@ -190,21 +190,26 @@ func (cfg *CheckConfig) UnmarshalYAML(value *yaml.Node) error {
 		cfg.Command = command
 		return nil
 	}
-	if err := validateCheckKnownFields(value); err != nil {
+	fields, err := validatedCheckFields(value)
+	if err != nil {
 		return err
 	}
-	retriesSet := mappingHasKey(value, "retries")
-	concurrencyGroupSet := mappingHasKey(value, "concurrency_group")
-	concurrencyLimitSet := mappingHasKey(value, "concurrency_limit")
 	type rawCheckConfig CheckConfig
 	var raw rawCheckConfig
 	if err := value.Decode(&raw); err != nil {
 		return err
 	}
 	*cfg = CheckConfig(raw)
-	cfg.RetriesSet = retriesSet
-	cfg.ConcurrencyGroupSet = concurrencyGroupSet
-	cfg.ConcurrencyLimitSet = concurrencyLimitSet
+	if cfg.Container == "" {
+		for _, field := range fields {
+			if field.name == "container" {
+				return fmt.Errorf("container must be an image reference pinned by digest: NAME[:TAG]@sha256:HEX")
+			}
+		}
+	}
+	cfg.RetriesSet = mappingHasKey(value, "retries")
+	cfg.ConcurrencyGroupSet = mappingHasKey(value, "concurrency_group")
+	cfg.ConcurrencyLimitSet = mappingHasKey(value, "concurrency_limit")
 	return nil
 }
 

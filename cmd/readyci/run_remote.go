@@ -48,6 +48,9 @@ type remoteRunOptions struct {
 	CachePaths               []string
 	CacheKeyFiles            []string
 	KeepFailed               bool
+	Container                string
+	ContainerPull            bool
+	CacheContainer           string
 	Open                     bool
 	DashboardURL             string
 	Detach                   bool

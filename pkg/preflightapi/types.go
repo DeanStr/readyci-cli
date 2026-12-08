@@ -10,8 +10,10 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/guestcontract"
 )
 
-// MaxTimeoutSeconds is the largest timeout_seconds value that fits in a time.Duration.
+// MaxJSONRequestBytes bounds JSON request bodies accepted by the API.
+const MaxJSONRequestBytes = 1 << 20
 
+// MaxTimeoutSeconds is the largest timeout_seconds value that fits in a time.Duration.
 const MaxTimeoutSeconds = int64(1<<63-1) / int64(time.Second)
 
 const AuthTokenHeader = "X-Preflight-Token"
@@ -62,6 +64,14 @@ const WorkerReleaseSystemLabel = "readyci-worker-release"
 // requires a worker that advertises Docker support for the run's image without
 // changing the run's native execution mode.
 const DockerCapabilitySystemLabel = "readyci-docker-capable"
+
+// DockerPersistentStoreReserveBytes is the free space a populated cache lane
+// must retain for the next guest to select its Docker store.
+const DockerPersistentStoreReserveBytes int64 = 1 << 30
+
+// DockerPendingJobPull names a cache-lane symlink whose text is the exact
+// registry reference being fetched. The guest reads the link itself.
+const DockerPendingJobPull = ".readyci-pending-job-image"
 
 const (
 	WorkerReleaseStateCandidate  = "candidate"

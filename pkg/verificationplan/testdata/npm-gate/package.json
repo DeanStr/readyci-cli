@@ -1,0 +1,15 @@
+{
+  "name": "readyci-gate-fixture",
+  "private": true,
+  "scripts": {
+    "configure": "npm run write-config",
+    "write-config": "echo ignore-scripts=true >.npmrc",
+    "pretest": "bash record prepare",
+    "test": "bash record full",
+    "posttest": "bash record completed",
+    "smoke": "bash record smoke",
+    "vitest": "bash record smoke",
+    "preselect": "bash record prepare",
+    "select": "bash record"
+  }
+}

@@ -26,6 +26,7 @@ func TestRuntimeCatalogDigestsMatchReviewedGolden(t *testing.T) {
 		GoArchiveRuntimeProvider:   GoRuntimeCatalogDigest(),
 		NodeArchiveRuntimeProvider: NodeRuntimeCatalogDigest(),
 		PnpmArchiveRuntimeProvider: PnpmRuntimeCatalogDigest(),
+		RustArchiveRuntimeProvider: RustRuntimeCatalogDigest(),
 	}
 	if !reflect.DeepEqual(got, golden) {
 		t.Fatalf("runtime catalog digests = %v, golden %v", got, golden)
@@ -34,6 +35,7 @@ func TestRuntimeCatalogDigestsMatchReviewedGolden(t *testing.T) {
 		GoRuntimeProviderCapability():   GoArchiveRuntimeProvider,
 		NodeRuntimeProviderCapability(): NodeArchiveRuntimeProvider,
 		PnpmRuntimeProviderCapability(): PnpmArchiveRuntimeProvider,
+		RustRuntimeProviderCapability(): RustArchiveRuntimeProvider,
 	} {
 		if capability != provider+":sha256:"+golden[provider] {
 			t.Fatalf("capability %s is not bound to golden digest %s", capability, golden[provider])
@@ -55,6 +57,7 @@ func TestRuntimeCatalogDataIsCanonical(t *testing.T) {
 		GoArchiveRuntimeProvider:   GoRuntimeCatalog(),
 		NodeArchiveRuntimeProvider: NodeRuntimeCatalog(),
 		PnpmArchiveRuntimeProvider: PnpmRuntimeCatalog(),
+		RustArchiveRuntimeProvider: RustRuntimeCatalog(),
 	} {
 		if !reflect.DeepEqual(archives, runtimeCatalogs[provider]) {
 			t.Fatalf("%s accessor does not return the embedded catalog", provider)
@@ -98,6 +101,18 @@ func TestRuntimeCatalogRejectsUnreviewableData(t *testing.T) {
 			delete(catalogs, GoArchiveRuntimeProvider)
 		}, "unknown provider"},
 		{"missing provider", func(file map[string]any) { delete(file["catalogs"].(map[string]any), NodeArchiveRuntimeProvider) }, "exactly"},
+		// A Rust release is one toolchain made of every kind; one without its last archive cannot be assembled.
+		{"incomplete toolchain", func(file map[string]any) {
+			catalogs := file["catalogs"].(map[string]any)
+			catalog := catalogs[RustArchiveRuntimeProvider].([]any)
+			catalogs[RustArchiveRuntimeProvider] = catalog[:len(catalog)-1]
+		}, "archives of one toolchain"},
+		{"rust digest it does not publish", func(file map[string]any) {
+			archive(file, RustArchiveRuntimeProvider, 0)["sha512"] = strings.Repeat("0", 128)
+		}, "invalid digests"},
+		{"rust archive from a dated path", func(file map[string]any) {
+			archive(file, RustArchiveRuntimeProvider, 0)["url"] = "https://static.rust-lang.org/dist/2026-04-16/rustc-1.95.0-x86_64-unknown-linux-gnu.tar.xz"
+		}, "approved linux/amd64 URL"},
 		{"empty provider", func(file map[string]any) { file["catalogs"].(map[string]any)[NodeArchiveRuntimeProvider] = []any{} }, "empty"},
 		{"caller URL", func(file map[string]any) {
 			archive(file, GoArchiveRuntimeProvider, 0)["url"] = "https://dl.google.com/go/go1.25.14.linux-amd64.tar.gz"

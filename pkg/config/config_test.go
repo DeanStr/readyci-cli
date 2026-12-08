@@ -2,13 +2,44 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )
+
+func TestCheckEnvRejectsInvalidLiterals(t *testing.T) {
+	for name, value := range map[string]string{
+		"invalid name":  "{wrong: value}",
+		"reserved name": "{__READYCI_FIXTURE: value}",
+		"control":       `{MESSAGE: "line\nfeed"}`,
+		"reference":     `{MESSAGE: "${{ secrets.example }}"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseProjectConfig([]byte("checks:\n  test:\n    command: echo test\n    env: "+value+"\n"), "fixture")
+			if err == nil || !strings.Contains(err.Error(), "checks.test.env") {
+				t.Fatalf("expected the check environment to be rejected, got %v", err)
+			}
+		})
+	}
+}
+
+func TestCheckEnvRequiresYAMLStrings(t *testing.T) {
+	for _, value := range []string{"{MODE: null}", "{MODE:}", "{MODE: true}", "{MODE: 7}", "{<<: {MODE: ~}}", "null"} {
+		_, err := ParseProjectConfig([]byte("checks:\n  test:\n    command: echo test\n    env: "+value+"\n"), "fixture")
+		if err == nil || !strings.Contains(err.Error(), "env") {
+			t.Errorf("expected env %s to be rejected, got %v", value, err)
+		}
+	}
+	cfg, err := ParseProjectConfig([]byte("checks: {test: {command: echo test, env: {<<: {MODE: null}, MODE: '', VALUE: '7'}}}"), "fixture")
+	if err != nil || len(cfg.Checks["test"].Env) != 2 || cfg.Checks["test"].Env["MODE"] != "" || cfg.Checks["test"].Env["VALUE"] != "7" {
+		t.Fatalf("explicit string values: %v, %v", cfg.Checks["test"].Env, err)
+	}
+}
 
 func TestLoadProjectConfigFindsNamedChecks(t *testing.T) {
 	root := t.TempDir()
@@ -373,6 +404,29 @@ func TestReadyCISchemaIncludesRetriesAndMatrix(t *testing.T) {
 	for _, key := range []string{"size", "key_files"} {
 		if _, ok := checkCacheProperties[key]; !ok {
 			t.Fatalf("schema is missing check-level cache.%s", key)
+		}
+	}
+}
+
+func TestJobImageReferenceMatchesSchemaAndDockerGrammar(t *testing.T) {
+	schema := compileReadyCISchema(t)
+	for _, field := range []string{"container:", "container: null", "container: ''", "<<: {container: null}"} {
+		if _, err := ParseProjectConfig([]byte("checks:\n  test:\n    command: echo ok\n    "+field+"\n"), "fixture.yml"); err == nil {
+			t.Errorf("accepted explicit empty job image in %q", field)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		valid bool
+	}{
+		{"registry.example:5000/org/test:V2", true}, {"alpine", true}, {":stable", false},
+		{"registry.example//image", false}, {"repo/UPPER", false}, {"repo:", false}, {"repo/a..b", false},
+	} {
+		image := tc.name + "@sha256:" + strings.Repeat("a", 64)
+		doc := map[string]any{"checks": map[string]any{"test": map[string]any{"container": image, "docker": true, "command": "true"}}}
+		_, err := ParseProjectConfig([]byte(fmt.Sprintf("checks:\n  test:\n    docker: true\n    command: 'true'\n    container: %q\n", image)), "fixture.yml")
+		if (err == nil) != tc.valid || (schema.Validate(doc) == nil) != tc.valid {
+			t.Errorf("reference %q: config %v, schema %v, want valid=%t", tc.name, err, schema.Validate(doc), tc.valid)
 		}
 	}
 }

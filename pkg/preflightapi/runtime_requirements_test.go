@@ -163,3 +163,54 @@ func TestRuntimePresenceUsesInstalledImageDefaultAndRequiresInventory(t *testing
 		t.Fatalf("presence erased source version constraint: %v %v", merged, err)
 	}
 }
+
+// Python and Java keep the image default whenever it satisfies the
+// requirement, so installing another version in an image cannot move a
+// requirement the default already met. Only a requirement the default cannot
+// satisfy selects another installed version, and Node keeps its existing rule.
+func TestSelectRuntimeVersionsPrefersTheImageDefaultForPythonAndJava(t *testing.T) {
+	inventory := RuntimeInventory{
+		"python": {"3.12.3", "3.11.18", "3.13.18", "3.14.10", "3.15.2"},
+		"java":   {"21.0.13", "17.0.21", "25.0.5"},
+		"node":   {"24.18.0", "22.23.1", "26.5.0"},
+	}
+	for _, tc := range []struct {
+		runtime, requirement, want string
+	}{
+		{"python", ">=3.9", "3.12.3"},
+		{"python", ">=3.9,<4", "3.12.3"},
+		{"python", "3.12", "3.12.3"},
+		{"python", "installed", "3.12.3"},
+		{"python", ">=3.13", "3.15.2"},
+		{"python", ">=3.13,<3.15", "3.14.10"},
+		{"python", "3.11", "3.11.18"},
+		{"python", "<3.12", "3.11.18"},
+		{"python", "3.14.10", "3.14.10"},
+		{"java", ">=17", "21.0.13"},
+		{"java", "21", "21.0.13"},
+		{"java", "17", "17.0.21"},
+		{"java", ">=22", "25.0.5"},
+		{"java", "<21", "17.0.21"},
+		{"node", ">=20", "26.5.0"},
+		{"node", "installed", "24.18.0"},
+	} {
+		selected, err := SelectRuntimeVersions(map[string]string{tc.runtime: tc.requirement}, inventory)
+		if err != nil || selected[tc.runtime] != tc.want {
+			t.Fatalf("%s %s selected %q (%v), want %s", tc.runtime, tc.requirement, selected[tc.runtime], err, tc.want)
+		}
+	}
+	for runtime, requirement := range map[string]string{"python": "3.10", "java": "11"} {
+		if selected, err := SelectRuntimeVersions(map[string]string{runtime: requirement}, inventory); err == nil {
+			t.Fatalf("%s %s selected %v from an image that does not install it", runtime, requirement, selected)
+		}
+	}
+	// One installed version behaves exactly as before the rule existed.
+	single := RuntimeInventory{"python": {"3.12.3"}, "java": {"21.0.13"}}
+	if selected, err := SelectRuntimeVersions(map[string]string{"python": ">=3.9", "java": "21"}, single); err != nil ||
+		selected["python"] != "3.12.3" || selected["java"] != "21.0.13" {
+		t.Fatalf("single-version image selected %v (%v)", selected, err)
+	}
+	if _, err := SelectRuntimeVersions(map[string]string{"java": "17"}, single); err == nil {
+		t.Fatal("single-version image satisfied a Java series it does not install")
+	}
+}

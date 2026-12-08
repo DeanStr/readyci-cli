@@ -70,6 +70,8 @@ type checkDryRunReport struct {
 	NetworkMode             string                        `json:"network_mode"`
 	NetworkAllowlist        []string                      `json:"network_allowlist,omitempty"`
 	Docker                  bool                          `json:"docker"`
+	Env                     map[string]string             `json:"env,omitempty"`
+	Container               string                        `json:"container,omitempty"`
 	Services                []string                      `json:"services,omitempty"`
 	ServiceDefinitions      []preflightapi.RunServiceSpec `json:"service_definitions,omitempty"`
 	WorkerSelector          map[string]string             `json:"worker_selector,omitempty"`
@@ -78,6 +80,7 @@ type checkDryRunReport struct {
 	KeepFailed              bool                          `json:"keep_failed"`
 	Retries                 int                           `json:"retries"`
 	MatrixVariants          []string                      `json:"matrix_variants,omitempty"`
+	MatrixEnvironments      []map[string]string           `json:"matrix_environments,omitempty"`
 	MatrixVariantCount      int                           `json:"matrix_variant_count"`
 	Warnings                []string                      `json:"warnings,omitempty"`
 	Plan                    *verificationPlan             `json:"plan,omitempty"`
@@ -173,9 +176,11 @@ func buildCheckDryRunReport(ctx context.Context, cwd string, cfg config.ProjectC
 		return checkDryRunReport{}, err
 	}
 	variantNames := make([]string, 0, len(plan.Variants))
+	var variantEnvironments []map[string]string
 	for _, variant := range plan.Variants {
 		if variant.Name != "" {
 			variantNames = append(variantNames, variant.Name)
+			variantEnvironments = append(variantEnvironments, copyStringMap(variant.Env))
 		}
 	}
 	report := checkDryRunReport{
@@ -203,6 +208,8 @@ func buildCheckDryRunReport(ctx context.Context, cwd string, cfg config.ProjectC
 		NetworkMode:             plan.Options.NetworkMode,
 		NetworkAllowlist:        append([]string(nil), plan.Options.NetworkAllowlist...),
 		Docker:                  plan.Options.Docker,
+		Env:                     copyStringMap(plan.Options.Env),
+		Container:               plan.Options.Container,
 		Services:                append([]string(nil), plan.Services...),
 		ServiceDefinitions:      cloneRunServices(plan.ServiceSpecs),
 		RuntimeRequirements:     preflightapi.CloneRuntimeRequirements(plan.Options.RuntimeRequirements),
@@ -213,6 +220,7 @@ func buildCheckDryRunReport(ctx context.Context, cwd string, cfg config.ProjectC
 		KeepFailed:              plan.Options.KeepFailed,
 		Retries:                 plan.Retries,
 		MatrixVariants:          variantNames,
+		MatrixEnvironments:      variantEnvironments,
 		MatrixVariantCount:      len(plan.Variants),
 		Sync:                    syncReport,
 	}
@@ -248,6 +256,9 @@ func printCheckDryRunReport(report checkDryRunReport) {
 		fmt.Printf("always: %s\n", command)
 	}
 	fmt.Printf("image: %s\n", report.Image)
+	if report.Container != "" {
+		fmt.Printf("container: %s\n", report.Container)
+	}
 	fmt.Printf("runner_size: %s\n", report.RunnerSize)
 	fmt.Printf("timeout_seconds: %d\n", report.TimeoutSeconds)
 	if report.ConcurrencyGroup != "" {
@@ -299,6 +310,9 @@ func printCheckDryRunSummary(report checkDryRunReport) {
 		fmt.Printf("steps: %d\n", len(report.Steps))
 	}
 	fmt.Printf("image: %s runner_size: %s timeout_seconds: %d\n", report.Image, report.RunnerSize, report.TimeoutSeconds)
+	if report.Container != "" {
+		fmt.Printf("container: %s\n", report.Container)
+	}
 	fmt.Printf("docker: %t network_mode: %s\n", report.Docker, report.NetworkMode)
 	if len(report.Services) > 0 {
 		fmt.Printf("services: %s\n", strings.Join(report.Services, ","))

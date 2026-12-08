@@ -674,3 +674,31 @@ func TestRunLogsSummaryPrefersDiagnosedFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalJobContainerSetupDiagnostic(t *testing.T) {
+	message := "readyci job container: image unavailable: ruby@sha256:abc is not in this project's cache"
+	command := "bundle exec rake test"
+	for _, tc := range []struct {
+		name, service, command string
+		exit                   int
+		observed               bool
+		wantSetup              bool
+	}{
+		{"missing image", "", command, 76, true, true},
+		{"service output", "db", command, 76, true, false},
+		{"different exit", "", command, 1, true, false},
+		{"compiled diagnostic only", "", "echo '" + message + "'; " + command, 76, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []preflightapi.RunEvent
+			if tc.observed {
+				events = []preflightapi.RunEvent{{Type: preflightapi.EventStderr, Service: tc.service, Data: message + "\n"}}
+			}
+			got := localAnalyzeRunFailure(preflightapi.StatusFailed, tc.command, &tc.exit, events, "")
+			if (got.Classification == preflightapi.ClassificationEnvironmentSetupFailed) != tc.wantSetup ||
+				tc.wantSetup && (got.AgentAction != preflightapi.AgentActionReportSetup || got.Summary != message) {
+				t.Fatalf("diagnosis = %+v, want container setup failure %t", got, tc.wantSetup)
+			}
+		})
+	}
+}

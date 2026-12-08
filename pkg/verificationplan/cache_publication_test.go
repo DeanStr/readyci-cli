@@ -463,6 +463,22 @@ func TestCachePublicationFailureCannotBecomeSuccessfulPreparation(t *testing.T) 
 	}
 }
 
+func TestCachePublicationPreservesAuthoredPath(t *testing.T) {
+	cache, workspace := t.TempDir(), t.TempDir()
+	spec := RunSpec{
+		Env:        map[string]string{"PATH": "/authored-only"},
+		Command:    `printf '%s' "$PATH" >packages/path`,
+		CachePaths: []string{"packages"},
+	}
+	if output, code := runCachePublication(t, cache, workspace, spec); code != 0 {
+		t.Fatalf("producer exited %d: %s", code, output)
+	}
+	consumer := RunSpec{Command: `test "$(cat packages/path)" = /authored-only`, CachePaths: spec.CachePaths}
+	if output, code := runCachePublication(t, cache, t.TempDir(), consumer); code != 0 {
+		t.Fatalf("fresh consumer exited %d: %s", code, output)
+	}
+}
+
 func runCachePublication(t *testing.T, cache, workspace string, spec RunSpec, extraEnv ...string) ([]byte, int) {
 	t.Helper()
 	command, err := CommandForRunSpec(spec)

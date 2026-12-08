@@ -3,6 +3,7 @@ package verificationplan
 import (
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/DeanStr/readyci-cli/pkg/config"
@@ -74,6 +75,18 @@ func TestSelectChecksAgreesForSharedAndPerCheckChangedFiles(t *testing.T) {
 	}
 	if !reflect.DeepEqual(fromShared, fromPerCheck) || !reflect.DeepEqual(sharedReasons, perCheckReasons) {
 		t.Fatalf("shared = %v/%v, per-check = %v/%v", fromShared, sharedReasons, fromPerCheck, perCheckReasons)
+	}
+}
+
+func TestMatrixRejectsUnexecutableEnvironmentEntries(t *testing.T) {
+	value := strings.Repeat("x", 128*1024)
+	for _, matrix := range []config.MatrixConfig{
+		{Axes: map[string][]string{"LARGE": {value}}},
+		{Include: []map[string]string{{"LARGE": value}}},
+	} {
+		if _, err := ExpandMatrix(matrix); err == nil || !strings.Contains(err.Error(), "guest limit") {
+			t.Fatalf("oversized matrix environment: %v", err)
+		}
 	}
 }
 

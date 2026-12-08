@@ -64,6 +64,16 @@ Setup inspects files statically and never runs repository code; you decide what 
      Translate the upstream CI test job: its test command and working directory,
      numeric ` + "`runtime_requirements`" + `, ` + "`prepare`" + ` steps for dependencies, ` + "`services`" + `
      for databases, and the smallest network allowlist that reaches its registries.
+     Record the job you translated as ` + "`imported_from.candidate`" + ` on the check, using
+     its ` + "`import_candidates`" + ` ` + "`id`" + `, so later previews keep comparing that job's
+     runtime declarations with your check.
+     If setup reports an unsupported runtime family, select a Docker-capable
+     runner image such as ` + "`image: ubuntu-24.04-ci-docker`" + `. Set ` + "`docker: true`" + `
+     and the same ` + "`container: NAME:TAG@sha256:DIGEST`" + ` on the test and its
+     ` + "`dependencies`" + ` check. Remove runner-side ` + "`runtime_requirements`" + `
+     and ` + "`browser`" + ` settings from both checks.
+     The dependency check pulls the image and installs into ` + "`cache.paths`" + `
+     using the warm network.
 3. Keep scope honest. Never skip or delete tests, exclude source, or widen
    network or secrets to get a pass. A narrower suite than upstream CI is
    acceptable only when you report which upstream jobs it does not cover.

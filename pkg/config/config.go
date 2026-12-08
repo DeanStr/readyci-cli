@@ -100,6 +100,12 @@ func ParseProjectConfig(data []byte, source string) (ProjectConfig, error) {
 		if err != nil {
 			return cfg, configError(fmt.Errorf("%s: checks.%s.runtime_requirements: %w", source, name, err))
 		}
+		if err := preflightapi.ValidateRunEnv("checks."+name+".env", check.Env); err != nil {
+			return cfg, configError(fmt.Errorf("%s: %w", source, err))
+		}
+		if check.Container != "" && !preflightapi.ValidJobContainerImage(check.Container) {
+			return cfg, configError(fmt.Errorf("%s: checks.%s.container must be an image reference pinned by digest: NAME[:TAG]@sha256:HEX", source, name))
+		}
 		if err := syncbundle.ValidateExcludePatterns(check.Sync.Exclude); err != nil {
 			return cfg, configError(fmt.Errorf("%s: checks.%s.sync.exclude: %w", source, name, err))
 		}
@@ -123,9 +129,10 @@ func ParseProjectConfig(data []byte, source string) (ProjectConfig, error) {
 	return cfg, nil
 }
 
-// normalizeCheckImport accepts only what setup writes: a candidate ID, which
-// is repository-derived text and so must stay on one line, and pins that the
-// --runtime flag accepts.
+// normalizeCheckImport accepts only the shape setup writes: a candidate ID,
+// which is repository-derived text and so must stay on one line, and pins that
+// the --runtime flag accepts. Whether the ID names a current job is a setup
+// preview question, because configuration loads without reading workflows.
 func normalizeCheckImport(imported CheckImportConfig) (*CheckImportConfig, error) {
 	if strings.TrimSpace(imported.Candidate) == "" {
 		return nil, fmt.Errorf("candidate is required")

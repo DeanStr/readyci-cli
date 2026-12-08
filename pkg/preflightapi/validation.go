@@ -5,6 +5,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/DeanStr/readyci-cli/pkg/guestcontract"
+	"github.com/distribution/reference"
 )
 
 func ValidateRunServices(services []RunServiceSpec, docker bool) error {
@@ -73,6 +76,9 @@ func ValidateRunServices(services []RunServiceSpec, docker bool) error {
 		for key, value := range service.Env {
 			if !ValidRunServiceEnvKey(key) {
 				return fmt.Errorf("service %q env key %q is invalid", name, key)
+			}
+			if err := ValidateGuestEnvEntrySize(key, value); err != nil {
+				return fmt.Errorf("service %q env: %w", name, err)
 			}
 			if containsControlCharacter(value) {
 				return fmt.Errorf("service %q env %q must not contain control characters", name, key)
@@ -164,6 +170,30 @@ func ValidRunServiceImage(image string) bool {
 		return false
 	}
 	return true
+}
+
+// ValidJobContainerImage reports whether an image reference may name a job
+// container: a valid reference that ends in a SHA-256 digest, so the bytes a
+// check runs in cannot change under it.
+func ValidJobContainerImage(image string) bool {
+	return CanonicalJobContainerImage(image) != ""
+}
+
+// CanonicalJobContainerImage returns the repository and digest Docker looks up
+// locally, or an empty string if the reference is not a valid job image.
+func CanonicalJobContainerImage(image string) string {
+	if image == "" || len(image) > 255 {
+		return ""
+	}
+	named, err := reference.ParseDockerRef(image)
+	if err != nil {
+		return ""
+	}
+	pinned, ok := named.(reference.Digested)
+	if !ok || pinned.Digest().Algorithm() != "sha256" {
+		return ""
+	}
+	return named.String()
 }
 
 func validImageReferenceShape(image string) bool {
@@ -273,19 +303,41 @@ func ValidateRunSteps(steps []RunStepSpec) error {
 		if step.TimeoutSeconds < 0 {
 			return fmt.Errorf("steps[%d].timeout_seconds must be non-negative", index)
 		}
-		if len(step.Env) > MaxRunStepEnvVars {
-			return fmt.Errorf("steps[%d].env must contain at most %d entries", index, MaxRunStepEnvVars)
+		if err := ValidateRunEnv(fmt.Sprintf("steps[%d].env", index), step.Env); err != nil {
+			return err
 		}
-		for key, value := range step.Env {
-			if !ValidRunServiceEnvKey(key) {
-				return fmt.Errorf("steps[%d].env key %q is invalid", index, key)
-			}
-			if containsControlCharacter(value) {
-				return fmt.Errorf("steps[%d].env %q must not contain control characters", index, key)
-			}
-			if SecretBearingRunServiceEnv(key, value) {
-				return fmt.Errorf("steps[%d].env %q must be a literal non-secret value", index, key)
-			}
+	}
+	return nil
+}
+
+// ValidateGuestEnvEntrySize checks the complete KEY=VALUE string including its NUL.
+func ValidateGuestEnvEntrySize(key, value string) error {
+	if len(key)+len(value)+2 > guestcontract.MaxExecStringBytes {
+		return fmt.Errorf("environment entry %q exceeds the guest limit of %d bytes", key, guestcontract.MaxExecStringBytes)
+	}
+	return nil
+}
+
+// ValidateRunEnv checks the literal environment a check or step declares.
+func ValidateRunEnv(field string, env map[string]string) error {
+	if len(env) > MaxRunStepEnvVars {
+		return fmt.Errorf("%s must contain at most %d entries", field, MaxRunStepEnvVars)
+	}
+	for key, value := range env {
+		if !ValidRunServiceEnvKey(key) {
+			return fmt.Errorf("%s key %q is invalid", field, key)
+		}
+		if strings.HasPrefix(key, "__READYCI_") {
+			return fmt.Errorf("%s key %q uses the reserved Ready CI prefix __readyci_", field, key)
+		}
+		if err := ValidateGuestEnvEntrySize(key, value); err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+		if containsControlCharacter(value) {
+			return fmt.Errorf("%s %q must not contain control characters", field, key)
+		}
+		if SecretBearingRunServiceEnv(key, value) {
+			return fmt.Errorf("%s %q must be a literal non-secret value", field, key)
 		}
 	}
 	return nil

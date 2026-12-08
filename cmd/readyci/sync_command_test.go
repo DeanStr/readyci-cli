@@ -163,6 +163,10 @@ func TestBuildSyncDryRunReportWarnsForIncludedUntrackedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build dry-run report: %v", err)
 	}
+	encoded, err := json.Marshal(report)
+	if err != nil || !strings.Contains(string(encoded), `"omitted_tracked_files":[]`) {
+		t.Fatalf("preview must explicitly report zero tracked omissions: %s (%v)", encoded, err)
+	}
 	if report.UntrackedCount != 1 || !contains(report.UntrackedFiles, "new-source.go") {
 		t.Fatalf("untracked report = count %d files %v, want new-source.go only", report.UntrackedCount, report.UntrackedFiles)
 	}

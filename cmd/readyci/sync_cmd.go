@@ -46,7 +46,7 @@ type syncDryRunReport struct {
 	DeletedCount          int                          `json:"deleted_count"`
 	ChangedFilesCount     int                          `json:"changed_files_count"`
 	OmittedUntrackedFiles []string                     `json:"omitted_untracked_files,omitempty"`
-	OmittedTrackedFiles   []string                     `json:"omitted_tracked_files,omitempty"`
+	OmittedTrackedFiles   []string                     `json:"omitted_tracked_files"`
 	UntrackedCount        int                          `json:"untracked_count"`
 	BaselineFiles         []string                     `json:"baseline_files,omitempty"`
 	WorkspaceFiles        []string                     `json:"workspace_files,omitempty"`
@@ -188,7 +188,7 @@ func buildSyncDryRunReport(ctx context.Context, cwd string, cfg config.ProjectCo
 		ChangedFilesCount:     len(result.Manifest.ChangedFiles),
 		UntrackedCount:        len(result.UntrackedFiles),
 		OmittedUntrackedFiles: result.OmittedUntrackedFiles,
-		OmittedTrackedFiles:   result.OmittedTrackedFiles,
+		OmittedTrackedFiles:   append([]string{}, result.OmittedTrackedFiles...),
 		BaselineFiles:         entryPaths(result.Manifest.Baseline),
 		WorkspaceFiles:        entryPaths(result.Manifest.Workspace),
 		DeletedFiles:          append([]string(nil), result.Manifest.Deleted...),

@@ -63,6 +63,17 @@ func TestExecutionDisplaysTestOutput(t *testing.T) {
 	}
 }
 
+func TestCheckPreviewRejectsJobContainerWithRequestedSecrets(t *testing.T) {
+	chdirCLITestRepo(t, "container-secrets")
+	runGitForCLITest(t, "init")
+	yaml := "version: 1\nimage: ubuntu-24.04-ci-docker\nchecks:\n  test:\n    command: echo hello\n    docker: true\n    container: ruby@sha256:" + strings.Repeat("a", 64) + "\n"
+	writeFileForRepoMapTest(t, ".readyci.yml", yaml)
+	err := checkCommand([]string{"--dry-run", "--json", "--request-secrets", "test"})
+	if err == nil || !strings.Contains(err.Error(), "project secrets are not passed into a job container") {
+		t.Fatalf("dry run with project secrets: %v", err)
+	}
+}
+
 func TestExecutionExplicitlyRequestsProjectSecrets(t *testing.T) {
 	chdirCLITestRepo(t, "execution-secrets")
 	runGitForCLITest(t, "init")

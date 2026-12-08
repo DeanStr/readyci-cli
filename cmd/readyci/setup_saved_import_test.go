@@ -37,6 +37,8 @@ func setupUnresolvedShapeNamed(t *testing.T, name string) setupUnresolvedShape {
 	return setupUnresolvedShape{}
 }
 
+const setupSavedImportCandidate = "github-actions:.github/workflows/ci.yml:test"
+
 // setupSavedImportFixture writes a repository whose only CI workflow selects
 // Node with setup-node lts/*, and returns authenticated setup arguments.
 func setupSavedImportFixture(t *testing.T) []string {
@@ -97,8 +99,9 @@ func setupHumanPreviewForTest(t *testing.T, args ...string) string {
 
 // The recorded candidate may disappear: the workflow is deleted, the job is
 // renamed, or it stops looking like a verification job. The saved check still
-// runs as written, so the preview neither fails nor invents items.
-func TestSetupSavedImportWithoutItsCandidateContributesNothing(t *testing.T) {
+// runs as written, so the preview does not fail. It reports one item naming
+// the candidate, because the comparison with the upstream job has stopped.
+func TestSetupSavedImportWithoutItsCandidateReportsTheMissingJob(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mutate func(t *testing.T)
@@ -121,8 +124,20 @@ func TestSetupSavedImportWithoutItsCandidateContributesNothing(t *testing.T) {
 			writeSetupConfigForTest(t, auth...)
 			tc.mutate(t)
 			saved := setupUnresolvedPreview(t, auth...)
-			if saved.ConfigStatus != "ok" || saved.Environment.Status != "ready" || len(saved.Environment.Unresolved) != 0 || len(saved.Environment.Blockers) != 0 {
-				t.Fatalf("missing candidate changed the saved check's review: %+v", saved.Environment)
+			if saved.ConfigStatus != "ok" || saved.Environment.Status != "review_required" || len(saved.Environment.Blockers) != 0 ||
+				saved.Environment.RuntimeStatus != "compatible" {
+				t.Fatalf("missing candidate failed the preview or went unreported: %+v", saved.Environment)
+			}
+			want := []setupUnresolvedItem{{
+				Kind: setupUnresolvedUpstreamJobNotFound, Check: "test", Subject: setupSavedImportCandidate,
+				Source: "checks.test.imported_from.candidate",
+				Detail: `checks.test.imported_from names "` + setupSavedImportCandidate + `", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --json --force, or remove imported_from when the check no longer stands for an upstream job.`,
+			}}
+			if !reflect.DeepEqual(saved.Environment.Unresolved, want) {
+				t.Fatalf("unresolved = %+v, want %+v", saved.Environment.Unresolved, want)
+			}
+			if human := setupHumanPreviewForTest(t, auth...); !strings.Contains(human, "unresolved (upstream_job_not_found): checks.test.imported_from names") {
+				t.Fatalf("human preview does not report the missing job:\n%s", human)
 			}
 		})
 	}
@@ -255,7 +270,7 @@ func TestSetupImportedSelectorNeedsAnExactVersionInTheCheck(t *testing.T) {
 	}
 }
 
-// A hand-written check records no import, so it names no upstream job whose
+// A hand-written check without imported_from names no upstream job whose
 // selectors could apply to it; the workflow beside it contributes nothing.
 func TestSetupHandWrittenCheckGetsNoWorkflowSelectorItems(t *testing.T) {
 	auth := setupSavedImportFixture(t)
@@ -263,6 +278,61 @@ func TestSetupHandWrittenCheckGetsNoWorkflowSelectorItems(t *testing.T) {
 	saved := setupUnresolvedPreview(t, auth...)
 	if saved.ConfigStatus != "ok" || saved.Check != "test" || saved.Environment.Status != "ready" || len(saved.Environment.Unresolved) != 0 {
 		t.Fatalf("hand-written check inherited workflow selector items: %+v", saved.Environment)
+	}
+}
+
+// A check translated by hand can name the job it stands for. The preview then
+// compares that job with the check exactly as it does for a setup import, so
+// the comparison does not depend on who wrote the check.
+func TestSetupHandWrittenCheckNamingItsJobIsComparedWithIt(t *testing.T) {
+	const handWritten = "version: 1\nproject_id: handwritten\nchecks:\n  unit:\n    command: npm ci && npm test\n"
+	for _, tc := range []struct {
+		name     string
+		check    string
+		workflow string
+		status   string
+		kind     string
+		subject  string
+		declared string
+		source   string
+	}{
+		{name: "selector the check does not pin", check: "    imported_from:\n      candidate: " + setupSavedImportCandidate + "\n",
+			status: "review_required", kind: setupUnresolvedRuntimeDeclarationNotApplied, subject: "node", declared: "lts/*", source: "actions/setup-node node-version"},
+		{name: "selector replaced by a recorded pin the check applies", check: "    runtime_requirements:\n      node: \"24\"\n    imported_from:\n      candidate: " + setupSavedImportCandidate + "\n      runtime_pins:\n        node: \"24\"\n",
+			status: "ready"},
+		{name: "exact version the check does not require", workflow: "node-version: 26", check: "    imported_from:\n      candidate: " + setupSavedImportCandidate + "\n",
+			status: "review_required", kind: setupUnresolvedRuntimeDeclarationNotApplied, subject: "node", declared: "26", source: setupSavedImportCandidate},
+		{name: "exact version the check requires", workflow: "node-version: 26", check: "    runtime_requirements:\n      node: \"26\"\n    imported_from:\n      candidate: " + setupSavedImportCandidate + "\n",
+			status: "ready"},
+		{name: "mistyped candidate", check: "    imported_from:\n      candidate: github-actions:.github/workflows/ci.yml:tests\n",
+			status: "review_required", kind: setupUnresolvedUpstreamJobNotFound, subject: "github-actions:.github/workflows/ci.yml:tests", source: "checks.unit.imported_from.candidate"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := setupSavedImportFixture(t)
+			if tc.workflow != "" {
+				workflow, err := os.ReadFile(".github/workflows/ci.yml")
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFileForRepoMapTest(t, ".github/workflows/ci.yml", strings.Replace(string(workflow), "node-version: lts/*", tc.workflow, 1))
+			}
+			writeFileForRepoMapTest(t, ".readyci.yml", handWritten+tc.check)
+			saved := setupUnresolvedPreview(t, auth...)
+			if saved.ConfigStatus != "ok" || saved.Check != "unit" || saved.Environment.Status != tc.status || len(saved.Environment.Blockers) != 0 {
+				t.Fatalf("status = %q for %+v, want %q", saved.Environment.Status, saved.Environment, tc.status)
+			}
+			items := saved.Environment.Unresolved
+			if tc.kind == "" {
+				if len(items) != 0 {
+					t.Fatalf("unresolved = %+v, want none", items)
+				}
+				return
+			}
+			if len(items) != 1 || items[0].Kind != tc.kind || items[0].Check != "unit" || items[0].Subject != tc.subject ||
+				items[0].Declared != tc.declared || !strings.Contains(items[0].Source, tc.source) {
+				t.Fatalf("unresolved = %+v, want one %s item for %s %q from %s", items, tc.kind, tc.subject, tc.declared, tc.source)
+			}
+		})
 	}
 }
 

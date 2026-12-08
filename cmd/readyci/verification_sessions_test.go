@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -646,6 +647,47 @@ func TestVerificationSourcePolicyUsesEffectiveChangeMode(t *testing.T) {
 	}
 	if options.ChangeMode != syncbundle.ChangeModeStaged {
 		t.Fatalf("configured effective change mode = %q, want %q", options.ChangeMode, syncbundle.ChangeModeStaged)
+	}
+}
+
+func TestPlanRejectsContainerMatrixLargerThanSessionRequest(t *testing.T) {
+	var variants []string
+	for index := range 40 {
+		variants = append(variants, fmt.Sprintf("shard-%02d", index))
+	}
+	for _, count := range []int{2, len(variants)} {
+		source := "version: 1\nproject_id: proj_test\nimage: ubuntu-24.04-ci-docker\nchecks:\n  integration:\n    docker: true\n    container: ruby@sha256:" + strings.Repeat("a", 64) +
+			"\n    command: echo ok\n    cache: {paths: [vendor/bundle]}\n    matrix: {SHARD: [" + strings.Join(variants[:count], ",") + "]}\n"
+		cfg, err := config.ParseProjectConfig([]byte(source), ".readyci.yml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = resolveCheckRunPlan("integration", cfg, checkResolveOptions{})
+		if count == 2 && err != nil {
+			t.Fatal(err)
+		}
+		if count == 40 && (err == nil || !strings.Contains(err.Error(), "integration") || !strings.Contains(err.Error(), "1048576")) {
+			t.Fatalf("40 cached container variants: got %v, want the check name and submission limit", err)
+		}
+	}
+}
+
+func TestVerificationRequestSizeIncludesTheCompleteWireBody(t *testing.T) {
+	req := preflightapi.CreateVerificationSessionRequest{
+		Plan:     preflightapi.VerificationPlan{Nodes: []preflightapi.VerificationNodePlan{{Name: "integration"}, {Name: "lint"}}},
+		Snapshot: preflightapi.VerificationSnapshot{ChangedFiles: []string{"<changed>"}},
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Snapshot.ChangedFiles[0] += strings.Repeat("x", preflightapi.MaxJSONRequestBytes-len(body))
+	if err := validateVerificationRequestSize(req); err != nil {
+		t.Fatalf("request at the API limit: %v", err)
+	}
+	req.Snapshot.ChangedFiles[0] += "x"
+	if err := validateVerificationRequestSize(req); err == nil || !strings.Contains(err.Error(), "integration, lint") {
+		t.Fatalf("request above the API limit: %v", err)
 	}
 }
 

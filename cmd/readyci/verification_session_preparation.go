@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/DeanStr/readyci-cli/internal/api"
@@ -121,6 +123,23 @@ func verificationSessionRequest(
 			Nodes:        nodes,
 		},
 	}, nil
+}
+
+func validateVerificationRequestSize(req preflightapi.CreateVerificationSessionRequest) error {
+	encoded, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if len(encoded) <= preflightapi.MaxJSONRequestBytes {
+		return nil
+	}
+	var checks []string
+	for _, node := range req.Plan.Nodes {
+		if !slices.Contains(checks, node.Name) {
+			checks = append(checks, node.Name)
+		}
+	}
+	return cliConfigError(fmt.Sprintf("verification request for %s is %d bytes, exceeding the %d-byte API limit; reduce the selected checks, variants or request inputs", strings.Join(checks, ", "), len(encoded), preflightapi.MaxJSONRequestBytes), nil)
 }
 
 type preparedVerificationSession struct {

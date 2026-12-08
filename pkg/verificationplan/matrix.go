@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/DeanStr/readyci-cli/pkg/config"
+	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 )
 
 var matrixEnvNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -105,7 +106,7 @@ func validateValue(key, value string) error {
 	if containsControlCharacter(value) {
 		return fmt.Errorf("matrix variable %s value must not contain control characters", key)
 	}
-	return nil
+	return preflightapi.ValidateGuestEnvEntrySize(key, value)
 }
 
 func excludeVariants(variants []Variant, excludes []map[string]string) ([]Variant, error) {

@@ -13,6 +13,13 @@ import (
 )
 
 func cachePathSetupScript(cachePaths, cacheKeyFiles []string, requirements map[string]string, dependencyCheck string) (string, error) {
+	return cachePathSetupScriptFor(cachePaths, cacheKeyFiles, requirements, dependencyCheck, "")
+}
+
+// cachePathSetupScriptFor also separates caches by the job container image
+// that prepares them: dependencies built inside one image, native extensions
+// above all, are not valid inside another.
+func cachePathSetupScriptFor(cachePaths, cacheKeyFiles []string, requirements map[string]string, dependencyCheck, container string) (string, error) {
 	paths, err := NormalizeCachePaths(cachePaths)
 	if err != nil {
 		return "", err
@@ -42,9 +49,18 @@ func cachePathSetupScript(cachePaths, cacheKeyFiles []string, requirements map[s
 		digest := sha256.Sum256([]byte(dependencyCheck))
 		runtimeNamespace = "dependency-" + hex.EncodeToString(digest[:12]) + "-" + runtimeNamespace
 	}
+	if container != "" {
+		image := preflightapi.CanonicalJobContainerImage(container)
+		if image == "" {
+			return "", errors.New("cache paths require a valid digest-pinned job container image")
+		}
+		digest := sha256.Sum256([]byte(image))
+		runtimeNamespace = "image-" + hex.EncodeToString(digest[:12]) + "-" + runtimeNamespace
+	}
 
 	var script strings.Builder
-	script.WriteString(`__preflight_cache_attached() {
+	script.WriteString(`__preflight_cache_tool_path=$PATH
+__preflight_cache_attached() {
   [ -n "${READYCI_CACHE_LANE_ID:-}" ] && [ -d /cache ]
 }
 __preflight_cache_validate_mapping() (
@@ -53,17 +69,17 @@ __preflight_cache_validate_mapping() (
   if [ -L "$__preflight_target" ] || { [ -e "$__preflight_target" ] && [ ! -d "$__preflight_target" ] && [ ! -f "$__preflight_target" ]; }; then
     return 65
   fi
-  __preflight_parent="$(dirname "$__preflight_target")"
+  __preflight_parent="$(dirname "$__preflight_target")" || return 65
   while [ "$__preflight_parent" != / ]; do
     [ ! -L "$__preflight_parent" ] || return 65
-    __preflight_parent="$(dirname "$__preflight_parent")"
+    __preflight_parent="$(dirname "$__preflight_parent")" || return 65
   done
-  __preflight_parent="$(dirname "$__preflight_path")"
+  __preflight_parent="$(dirname "$__preflight_path")" || return 65
   while [ "$__preflight_parent" != / ]; do
     if [ -L "$__preflight_parent" ]; then
       __preflight_cache_known_link "$__preflight_parent" || return 65
     fi
-    __preflight_parent="$(dirname "$__preflight_parent")"
+    __preflight_parent="$(dirname "$__preflight_parent")" || return 65
   done
   if [ -L "$__preflight_path" ]; then
     [ "$(readlink -- "$__preflight_path")" = "$__preflight_target" ] || return 65
@@ -331,11 +347,11 @@ __preflight_setup_cache_paths() {
 	for index := range paths {
 		fmt.Fprintf(&script, "  if [ \"$1\" = \"${__preflight_cache_source_%d:-}\" ] && [ \"$(readlink -- \"$1\")\" = \"${__preflight_cache_target_%d:-}\" ]; then return 0; fi\n", index, index)
 	}
-	script.WriteString("  return 1\n}\n__preflight_publish_cache_paths() (\n  [ \"${__preflight_cache_enabled:-0}\" = 1 ] || return 0\n")
+	script.WriteString("  return 1\n}\n__preflight_publish_cache_paths() (\n  unset IFS\n  PATH=$__preflight_cache_tool_path\n  [ \"${__preflight_cache_enabled:-0}\" = 1 ] || return 0\n")
 	for index := range paths {
 		fmt.Fprintf(&script, "  __preflight_publish_cache_path \"$__preflight_cache_source_%d\" \"$__preflight_cache_target_%d\" || return $?\n", index, index)
 	}
-	script.WriteString("  return 0\n)\n__preflight_finalize_cache_paths() (\n  [ \"${__preflight_cache_enabled:-0}\" = 1 ] || return 0\n  __preflight_publish_cache_paths || return $?\n  sync -f -- /cache || return $?\n")
+	script.WriteString("  return 0\n)\n__preflight_finalize_cache_paths() (\n  PATH=$__preflight_cache_tool_path\n  [ \"${__preflight_cache_enabled:-0}\" = 1 ] || return 0\n  __preflight_publish_cache_paths || return $?\n  sync -f -- /cache || return $?\n")
 	for index := range paths {
 		fmt.Fprintf(&script, "  rmdir -- \"$__preflight_cache_target_%d.readyci-pending\" || return $?\n", index)
 	}

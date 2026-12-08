@@ -81,7 +81,7 @@ func TestApprovedRuntimeCatalogsAreImmutableAndProviderMetadataIsExact(t *testin
 	for _, catalog := range []struct {
 		get    func() []RuntimeArchive
 		digest func() string
-	}{{NodeRuntimeCatalog, NodeRuntimeCatalogDigest}, {PnpmRuntimeCatalog, PnpmRuntimeCatalogDigest}} {
+	}{{NodeRuntimeCatalog, NodeRuntimeCatalogDigest}, {PnpmRuntimeCatalog, PnpmRuntimeCatalogDigest}, {RustRuntimeCatalog, RustRuntimeCatalogDigest}} {
 		original := catalog.digest()
 		copy := catalog.get()
 		copy[0].SHA256 = strings.Repeat("0", 64)
@@ -89,7 +89,7 @@ func TestApprovedRuntimeCatalogsAreImmutableAndProviderMetadataIsExact(t *testin
 			t.Fatal("caller can change reviewed archive catalog")
 		}
 	}
-	all := []string{GoRuntimeProviderCapability(), NodeRuntimeProviderCapability(), PnpmRuntimeProviderCapability()}
+	all := []string{GoRuntimeProviderCapability(), NodeRuntimeProviderCapability(), PnpmRuntimeProviderCapability(), RustRuntimeProviderCapability()}
 	got, err := NormalizeRuntimeProviders(map[string][]string{"image": all})
 	if err != nil || !reflect.DeepEqual(got["image"], all) {
 		t.Fatalf("valid bounded providers rejected: %v %v", got, err)

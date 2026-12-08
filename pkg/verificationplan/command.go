@@ -2,6 +2,7 @@ package verificationplan
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,6 +18,10 @@ type commandPhases struct {
 	Steps                    []preflightapi.RunStepSpec
 	Post                     []string
 	Always                   []string
+	// Container, when set, runs every authored command inside a job container.
+	Container *jobContainerOptions
+	// CacheContainer is the image that prepares the cached paths.
+	CacheContainer string
 }
 
 // CommandFailureScopeLogFunction records the first nonzero scope before later
@@ -31,6 +36,17 @@ const CommandFailureScopeLogFunction = `__readyci_log_failure_scope() {
 // CommandForRunSpec assembles the single shell command a run executes,
 // wrapping prepare/post/always phases and steps as needed.
 func CommandForRunSpec(options RunSpec) (string, error) {
+	if err := preflightapi.ValidateRuntimeEnv(options.RuntimeRequirements, options.Env, options.Steps); err != nil {
+		return "", err
+	}
+	if len(options.Env) > 0 {
+		if err := validateEntry(options.Env); err != nil {
+			return "", fmt.Errorf("run environment: %w", err)
+		}
+	}
+	if err := validateJobContainer(options); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(options.Command) != "" && len(options.Steps) > 0 {
 		return strings.TrimSpace(options.Command), nil
 	}
@@ -38,7 +54,14 @@ func CommandForRunSpec(options RunSpec) (string, error) {
 	if cacheRequirements == nil {
 		cacheRequirements = options.RuntimeRequirements
 	}
+	var container *jobContainerOptions
+	if options.Container != "" {
+		resolved := jobContainerOptionsFor(options)
+		container = &resolved
+	}
 	return buildCommand(commandPhases{
+		Container:                container,
+		CacheContainer:           options.CacheContainer,
 		CacheRuntimeRequirements: cacheRequirements,
 		CacheDependencyCheck:     options.CacheDependencyCheck,
 		Env:                      options.Env,
@@ -75,7 +98,8 @@ func runRequiresCommandWrapper(options RunSpec) bool {
 		len(trimCommandList(options.PostCommands)) > 0 ||
 		len(trimCommandList(options.AlwaysCommands)) > 0 ||
 		len(options.CachePaths) > 0 ||
-		options.KeepFailed
+		options.KeepFailed ||
+		options.Container != ""
 }
 
 func canonicalStepsOnlyCommand(command string, steps []preflightapi.RunStepSpec) bool {
@@ -89,49 +113,114 @@ func buildCommand(phases commandPhases, cachePaths, cacheKeyFiles []string, keep
 	phases.Steps = normalizeRunSteps(phases.Steps)
 	phases.Post = trimCommandList(phases.Post)
 	phases.Always = trimCommandList(phases.Always)
-	envScript := matrixCommandPrefix(phases.Env)
-	cacheScript, err := cachePathSetupScript(cachePaths, cacheKeyFiles, phases.CacheRuntimeRequirements, phases.CacheDependencyCheck)
+	envScript := RunEnvScript(phases.Env, phases.Container == nil)
+	cacheScript, err := cachePathSetupScriptFor(cachePaths, cacheKeyFiles, phases.CacheRuntimeRequirements, phases.CacheDependencyCheck, phases.CacheContainer)
 	if err != nil {
 		return "", err
 	}
-	if cacheScript == "" && envScript == "" && !keepFailed && len(phases.Prepare) == 0 && len(phases.Steps) == 0 && len(phases.Post) == 0 && len(phases.Always) == 0 {
+	if cacheScript == "" && envScript == "" && !keepFailed && phases.Container == nil && len(phases.Prepare) == 0 && len(phases.Steps) == 0 && len(phases.Post) == 0 && len(phases.Always) == 0 {
 		return phases.Command, nil
+	}
+	afterStep := ""
+	lastContainerCleanup := -1
+	if phases.Container != nil {
+		// The phases, markers and deadlines stay in the job's own shell. Only
+		// what the user wrote moves into the container, and so does what the
+		// user declared for it: a check's or a step's variables are set there
+		// and not exported here, where docker and timeout are looked up.
+		// Each command keeps the relation to earlier ones that it has natively.
+		afterPrepare := phases.Command != "" || len(phases.Post) > 0 ||
+			slices.ContainsFunc(phases.Steps, func(step preflightapi.RunStepSpec) bool { return !step.Always })
+		for index := range phases.Prepare {
+			phases.Prepare[index] = phases.Container.command(phases.Prepare[index], jobContainerSession, nil, afterPrepare || index+1 < len(phases.Prepare))
+		}
+		if phases.Command != "" {
+			phases.Command = phases.Container.command(phases.Command, jobContainerSession, nil, len(phases.Post) > 0)
+		}
+		for index := range phases.Steps {
+			scope := jobContainerStep
+			if phases.Steps[index].Always {
+				scope = jobContainerAlwaysStep
+				lastContainerCleanup = index
+			}
+			phases.Steps[index].Command = phases.Container.command(phases.Steps[index].Command, scope, phases.Steps[index].Env, false)
+			phases.Steps[index].Env = nil
+		}
+		for index := range phases.Post {
+			phases.Post[index] = phases.Container.command(phases.Post[index], jobContainerSession, nil, index+1 < len(phases.Post))
+		}
+		for index := range phases.Always {
+			phases.Always[index] = phases.Container.command(phases.Always[index], jobContainerAlways, nil, index+1 < len(phases.Always))
+			lastContainerCleanup = len(phases.Steps)
+		}
+		afterStep = jobContainerAfterStep
 	}
 
 	var script strings.Builder
 	writeRemoteLogPhaseMarkerFunction(&script)
+	cacheSetup := ""
 	if cacheScript != "" {
 		script.WriteString(cacheScript)
-		script.WriteString("\n__preflight_setup_cache_paths\n")
-		script.WriteString("__preflight_setup_status=$?\n")
-		script.WriteString("if [ $__preflight_setup_status -ne 0 ]; then exit $__preflight_setup_status; fi\n")
-		script.WriteString("__preflight_cache_interrupted=0\n")
+		interrupted := `[ "$1" -eq 124 ]`
+		if phases.Container != nil {
+			// A container command may return 124 itself. The runner retains
+			// deadline logs only for interrupted steps, including always steps.
+			interrupted = `compgen -G "$__readyci_job_state/deadline.*" >/dev/null`
+		}
+		script.WriteString("\n__preflight_cache_was_interrupted() { [ \"$1\" -ge 128 ] || " + interrupted + "; }\n")
+		cacheSetup = "\n__preflight_setup_cache_paths\n__preflight_setup_status=$?\n" +
+			"if [ \"$__preflight_setup_status\" -ne 0 ]; then exit \"$__preflight_setup_status\"; fi\n__preflight_cache_interrupted=0\n"
 	}
-	if envScript != "" {
-		script.WriteString(envScript)
+	checkEnv := ""
+	if phases.Container != nil {
+		script.WriteString(jobContainerSetupScript(*phases.Container, cacheSetup))
+	} else {
+		script.WriteString(cacheSetup)
+		if envScript != "" {
+			// Limit check settings to the shells running authored phases. Runner
+			// finalization and failed-workspace retention use the original environment.
+			script.WriteString("__preflight_check_environment() {\n" + envScript + "}\n")
+			checkEnv = "__preflight_check_environment\n"
+		}
+	}
+	afterEntry := func(status string) {
+		if cacheScript == "" {
+			return
+		}
+		// Record each interruption before another entry can mask it. The outer
+		// shell observes the subshell result again before finalizing the cache.
+		fmt.Fprintf(&script, "  if __preflight_cache_was_interrupted \"$%s\"; then __preflight_cache_interrupted=1; fi\n", status)
+		// A container can still hold a replaced cache directory as its working
+		// directory. Its finalizer copies and relinks paths after teardown.
+		if phases.Container == nil {
+			writeCachePublication(&script, status)
+		}
 	}
 	if len(phases.Prepare) > 0 {
-		writeCommandFunction(&script, "__preflight_prepare", phases.Prepare, cacheScript != "", "prepare")
+		writeCommandFunction(&script, "__preflight_prepare", phases.Prepare, afterEntry, "prepare")
 	}
 	if len(phases.Steps) > 0 {
+		script.WriteString(stepRunnerDefinition(afterStep))
 		for index, step := range phases.Steps {
-			writeStepFunction(&script, fmt.Sprintf("__preflight_step_%d", index), step)
+			// Named cleanup runs after all ordinary steps, regardless of declaration order.
+			cleanupRemains := lastContainerCleanup >= 0 && (!step.Always || index < lastContainerCleanup)
+			writeStepFunction(&script, fmt.Sprintf("__preflight_step_%d", index), step, cleanupRemains)
 		}
 	} else {
-		writeCommandFunction(&script, "__preflight_command", []string{phases.Command}, cacheScript != "", "")
+		writeCommandFunction(&script, "__preflight_command", []string{phases.Command}, afterEntry, "")
 	}
 	if len(phases.Post) > 0 {
-		writeCommandFunction(&script, "__preflight_post", phases.Post, cacheScript != "", "")
+		writeCommandFunction(&script, "__preflight_post", phases.Post, afterEntry, "")
 	}
 	if len(phases.Always) > 0 {
-		writeCommandFunction(&script, "__preflight_always", phases.Always, cacheScript != "", "")
+		writeCommandFunction(&script, "__preflight_always", phases.Always, afterEntry, "")
 	}
 	script.WriteString("__preflight_run_phases() {\n")
 	if len(phases.Prepare) > 0 {
 		script.WriteString("  __readyci_log_phase prepare\n")
 		script.WriteString("  __preflight_prepare\n")
 		script.WriteString("  __preflight_status=$?\n")
-		script.WriteString("  if [ $__preflight_status -ne 0 ]; then return $__preflight_status; fi\n")
+		script.WriteString("  if [ \"$__preflight_status\" -ne 0 ]; then return \"$__preflight_status\"; fi\n")
 	}
 	script.WriteString("  __readyci_log_phase command\n")
 	if len(phases.Steps) > 0 {
@@ -141,29 +230,25 @@ func buildCommand(phases commandPhases, cachePaths, cacheKeyFiles []string, keep
 			}
 			writeStepInvocation(&script, fmt.Sprintf("__preflight_step_%d", index), step)
 			script.WriteString("  __preflight_status=$?\n")
-			if cacheScript != "" {
-				writeCachePublication(&script, "__preflight_status")
-			}
-			script.WriteString("  if [ $__preflight_status -ne 0 ]; then return $__preflight_status; fi\n")
+			afterEntry("__preflight_status")
+			script.WriteString("  if [ \"$__preflight_status\" -ne 0 ]; then return \"$__preflight_status\"; fi\n")
 		}
 	} else {
 		script.WriteString("  __preflight_command\n")
 		script.WriteString("  __preflight_status=$?\n")
-		script.WriteString("  if [ $__preflight_status -ne 0 ]; then return $__preflight_status; fi\n")
+		script.WriteString("  if [ \"$__preflight_status\" -ne 0 ]; then return \"$__preflight_status\"; fi\n")
 	}
 	if len(phases.Post) > 0 {
 		script.WriteString("  __readyci_log_phase post\n")
 		script.WriteString("  __preflight_post\n")
 		script.WriteString("  __preflight_status=$?\n")
-		script.WriteString("  if [ $__preflight_status -ne 0 ]; then return $__preflight_status; fi\n")
+		script.WriteString("  if [ \"$__preflight_status\" -ne 0 ]; then return \"$__preflight_status\"; fi\n")
 	}
 	script.WriteString("  return 0\n")
 	script.WriteString("}\n")
-	writeCommandInvocation(&script, "__preflight_run_phases", "command")
+	writeCommandInvocation(&script, "__preflight_run_phases", "command", checkEnv)
 	script.WriteString("__preflight_status=$?\n")
-	if cacheScript != "" {
-		writeCachePublication(&script, "__preflight_status")
-	}
+	afterEntry("__preflight_status")
 	script.WriteString("__readyci_log_failure_scope \"$__preflight_status\"\n")
 	if len(phases.Steps) > 0 {
 		for index, step := range phases.Steps {
@@ -171,23 +256,30 @@ func buildCommand(phases commandPhases, cachePaths, cacheKeyFiles []string, keep
 				continue
 			}
 			script.WriteString("(\n")
+			script.WriteString(checkEnv)
 			script.WriteString("__readyci_log_phase command\n")
 			writeStepInvocation(&script, fmt.Sprintf("__preflight_step_%d", index), step)
 			script.WriteString(")\n")
 			script.WriteString("__preflight_always_step_status=$?\n")
-			if cacheScript != "" {
-				writeCachePublication(&script, "__preflight_always_step_status")
-			}
-			script.WriteString("if [ $__preflight_status -eq 0 ] && [ $__preflight_always_step_status -ne 0 ]; then __readyci_log_failure_scope \"$__preflight_always_step_status\"; __preflight_status=$__preflight_always_step_status; fi\n")
+			afterEntry("__preflight_always_step_status")
+			script.WriteString("if [ \"$__preflight_status\" -eq 0 ] && [ \"$__preflight_always_step_status\" -ne 0 ]; then __readyci_log_failure_scope \"$__preflight_always_step_status\"; __preflight_status=$__preflight_always_step_status; fi\n")
 		}
 	}
 	if len(phases.Always) > 0 {
-		writeCommandInvocation(&script, "__preflight_always", "always")
+		writeCommandInvocation(&script, "__preflight_always", "always", checkEnv)
 		script.WriteString("__preflight_always_status=$?\n")
-		if cacheScript != "" {
-			writeCachePublication(&script, "__preflight_always_status")
-		}
-		script.WriteString("if [ $__preflight_status -eq 0 ] && [ $__preflight_always_status -ne 0 ]; then __readyci_log_failure_scope \"$__preflight_always_status\"; __preflight_status=$__preflight_always_status; fi\n")
+		afterEntry("__preflight_always_status")
+		script.WriteString("if [ \"$__preflight_status\" -eq 0 ] && [ \"$__preflight_always_status\" -ne 0 ]; then __readyci_log_failure_scope \"$__preflight_always_status\"; __preflight_status=$__preflight_always_status; fi\n")
+	}
+	if phases.Container != nil {
+		// Wait for every container process to stop before syncing cache paths or retaining the workspace.
+		script.WriteString("__readyci_log_phase always\n__readyci_log_step 'job container teardown'\n")
+		script.WriteString("if ! docker rm -fv " + jobContainerID + " >/dev/null; then\n")
+		script.WriteString("  if [ \"$__preflight_status\" -eq 0 ]; then\n")
+		script.WriteString("    echo 'readyci job container: teardown failed' >&2\n")
+		script.WriteString("    __readyci_log_failure_scope " + jobContainerUnavailableStatus + "\n    exit " + jobContainerUnavailableStatus + "\n  fi\n")
+		script.WriteString("  echo 'readyci: job container removal also failed after the check failed' >&2\n")
+		script.WriteString("  exit \"$__preflight_status\"\nfi\n")
 	}
 	if cacheScript != "" {
 		// A completed test failure is not an interrupted cache write. Publish
@@ -195,15 +287,20 @@ func buildCommand(phases commandPhases, cachePaths, cacheKeyFiles []string, keep
 		// otherwise its pending markers erase an already warmed SDK on the next
 		// offline run. A step timeout/signal may leave this outer wrapper alive;
 		// its sticky phase latch and failed persistence keep the cache pending.
-		script.WriteString("if [ $__preflight_cache_interrupted -eq 0 ]; then\n")
+		script.WriteString("if [ \"$__preflight_cache_interrupted\" -eq 0 ]; then\n")
 		script.WriteString("  if __preflight_finalize_cache_paths; then\n")
 		script.WriteString("    __preflight_cache_finalize_status=0\n  else\n    __preflight_cache_finalize_status=$?\n  fi\n")
-		script.WriteString("  if [ $__preflight_status -eq 0 ] && [ $__preflight_cache_finalize_status -ne 0 ]; then __preflight_status=$__preflight_cache_finalize_status; fi\nfi\n")
+		script.WriteString("  if [ \"$__preflight_status\" -eq 0 ] && [ \"$__preflight_cache_finalize_status\" -ne 0 ]; then __preflight_status=$__preflight_cache_finalize_status; fi\nfi\n")
+	}
+	if phases.Container != nil && phases.Container.Pull {
+		// Cache publication also consumes lane space. Check the same reserve
+		// the next guest requires after all of the job's writes have finished.
+		script.WriteString(jobContainerFinishImage(*phases.Container))
 	}
 	if keepFailed {
 		script.WriteString(failedWorkspaceRetentionScript())
 	}
-	script.WriteString("exit $__preflight_status\n")
+	script.WriteString("exit \"$__preflight_status\"\n")
 	return script.String(), nil
 }
 
@@ -249,7 +346,7 @@ func writeRemoteLogPhaseMarkerFunction(script *strings.Builder) {
 // fails. With entryStep, each command logs under its own step, entryStep-N
 // (from 1), so a failure scope holds only the failing command's output, not
 // an earlier command's tolerated errors.
-func writeCommandFunction(script *strings.Builder, label string, commands []string, publishCache bool, entryStep string) {
+func writeCommandFunction(script *strings.Builder, label string, commands []string, afterEntry func(string), entryStep string) {
 	script.WriteString(label)
 	script.WriteString("() {\n")
 	for index, command := range commands {
@@ -259,10 +356,8 @@ func writeCommandFunction(script *strings.Builder, label string, commands []stri
 		script.WriteString(command)
 		script.WriteString("\n")
 		script.WriteString("  __preflight_phase_status=$?\n")
-		if publishCache {
-			writeCachePublication(script, "__preflight_phase_status")
-		}
-		script.WriteString("  if [ $__preflight_phase_status -ne 0 ]; then return $__preflight_phase_status; fi\n")
+		afterEntry("__preflight_phase_status")
+		script.WriteString("  if [ \"$__preflight_phase_status\" -ne 0 ]; then return \"$__preflight_phase_status\"; fi\n")
 	}
 	script.WriteString("}\n")
 }
@@ -271,17 +366,13 @@ func writeCommandFunction(script *strings.Builder, label string, commands []stri
 // the authored command status. A failed command keeps its original exit code;
 // a successful command cannot hide a failed persistence handoff.
 func writeCachePublication(script *strings.Builder, status string) {
-	// Observe each phase result before an earlier failure can mask it (notably
-	// always steps). Treat timeout and shell signal statuses conservatively;
-	// neither may publish a completed cache generation. Callers outside the
-	// phase subshell repeat this observation so the finalizer retains the latch.
-	fmt.Fprintf(script, "  if [ $%s -eq 124 ] || [ $%s -ge 128 ]; then __preflight_cache_interrupted=1; fi\n", status, status)
 	script.WriteString("  if __preflight_publish_cache_paths; then\n    __preflight_cache_publish_status=0\n  else\n    __preflight_cache_publish_status=$?\n  fi\n")
-	fmt.Fprintf(script, "  if [ $%s -eq 0 ] && [ $__preflight_cache_publish_status -ne 0 ]; then %s=$__preflight_cache_publish_status; fi\n", status, status)
+	fmt.Fprintf(script, "  if [ \"$%s\" -eq 0 ] && [ \"$__preflight_cache_publish_status\" -ne 0 ]; then %s=$__preflight_cache_publish_status; fi\n", status, status)
 }
 
-func writeCommandInvocation(script *strings.Builder, label, phase string) {
+func writeCommandInvocation(script *strings.Builder, label, phase, checkEnv string) {
 	script.WriteString("(\n")
+	script.WriteString(checkEnv)
 	script.WriteString("__readyci_log_phase ")
 	script.WriteString(ShellQuoteArg(phase))
 	script.WriteString("\n")
@@ -289,21 +380,12 @@ func writeCommandInvocation(script *strings.Builder, label, phase string) {
 	script.WriteString("\n)\n")
 }
 
-func writeStepFunction(script *strings.Builder, label string, step preflightapi.RunStepSpec) {
+func writeStepFunction(script *strings.Builder, label string, step preflightapi.RunStepSpec, cleanupRemains bool) {
 	script.WriteString(label)
 	script.WriteString("() {\n")
 	script.WriteString("  (\n")
-	for _, key := range sortedStringMapKeys(step.Env) {
-		script.WriteString("    ")
-		script.WriteString(key)
-		script.WriteString("=")
-		script.WriteString(ShellQuoteArg(step.Env[key]))
-		script.WriteString("\n")
-		script.WriteString("    export ")
-		script.WriteString(key)
-		script.WriteString("\n")
-	}
-	script.WriteString(StepCommand(step.Command, step.TimeoutSeconds))
+	script.WriteString(RunEnvScript(step.Env, true))
+	script.WriteString(stepRunnerInvocation(step.Command, step.TimeoutSeconds, cleanupRemains))
 	script.WriteString("  )\n")
 	script.WriteString("}\n")
 }
@@ -317,20 +399,25 @@ func writeStepInvocation(script *strings.Builder, label string, step preflightap
 	script.WriteString("\n")
 }
 
-func matrixCommandPrefix(env map[string]string) string {
-	if len(env) == 0 {
-		return ""
+// RunEnvScript applies declared variables in the shell that will execute the
+// command. A shell can make variables readonly, so each export must succeed.
+func RunEnvScript(env map[string]string, native bool) string {
+	var script strings.Builder
+	for _, key := range sortedStringMapKeys(env) {
+		value := ShellQuoteArg(env[key])
+		if native && key == "PKG_CONFIG_PATH" {
+			// A check may supply native dependency paths while the worker's
+			// selected Python must keep its own development metadata first.
+			prefix := preflightapi.SelectedPythonPkgConfigEnv
+			if env[key] == "" {
+				value = `"${` + prefix + `:-}"`
+			} else {
+				value = `"${` + prefix + `:+$` + prefix + `:}"` + value
+			}
+		}
+		script.WriteString("export " + key + "=" + value + " || exit 70\n")
 	}
-	keys := make([]string, 0, len(env))
-	for key := range env {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, key+"="+ShellQuoteArg(env[key]), "export "+key)
-	}
-	return strings.Join(parts, "\n") + "\n"
+	return script.String()
 }
 
 func sortedStringMapKeys(values map[string]string) []string {

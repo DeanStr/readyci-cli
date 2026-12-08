@@ -154,10 +154,14 @@ func writeReadyCICursorSkill() error {
 }
 
 func writeReadyCISkill(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	destination, err := instructionWritePath(path)
+	if err != nil {
+		return cliConfigError(err.Error(), err)
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, []byte(readyCIAgentSkill()), 0o644); err != nil {
+	if err := os.WriteFile(destination, []byte(readyCIAgentSkill()), 0o644); err != nil {
 		return err
 	}
 	fmt.Printf("wrote %s\n", path)
