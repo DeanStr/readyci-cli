@@ -82,8 +82,7 @@ func verificationSessionRequest(
 		// Ordinary execution preserves its retry policy while the service still
 		// requires a retryable result and enforces the sealed attempt limit.
 		for index := range nodes {
-			nodes[index].Retry.RetryableClassifications = append(nodes[index].Retry.RetryableClassifications,
-				preflightapi.ClassificationDependencyDownloadFailed, preflightapi.ClassificationTimeout)
+			nodes[index].Retry.RetryableClassifications = preflightapi.VerificationRetryClassifications(options.Purpose)
 		}
 	}
 	recipeRetryCount := options.RetryCount
@@ -126,7 +125,7 @@ func verificationSessionRequest(
 }
 
 func validateVerificationRequestSize(req preflightapi.CreateVerificationSessionRequest) error {
-	encoded, err := json.Marshal(req)
+	encoded, err := json.Marshal(req.Payload())
 	if err != nil {
 		return err
 	}

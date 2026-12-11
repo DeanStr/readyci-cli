@@ -480,7 +480,7 @@ func setupImportedTemplateForRoot(root string, options setupOptions, projectID s
 	signals = append(signals, setupUnresolvedNotes(candidate.Unresolved)...)
 	signals = append(signals, candidate.RuntimeNotes...)
 	signals = append(signals, setupUserRuntimePinNotices(candidate.RuntimePins)...)
-	return renderDetectedProjectTemplate(projectID, options.Image, options.Profile, []detectedCheck{check}, nil, signals, config.CommandList(nil))
+	return renderDetectedProjectTemplate(root, projectID, options.Image, options.Profile, []detectedCheck{check}, nil, signals, config.CommandList(nil))
 }
 
 func setupImportCheckName(candidate repoImportCandidate) string {

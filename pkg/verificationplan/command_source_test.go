@@ -366,3 +366,18 @@ func TestDependencyWarmRejectsACombinedCachePathSetOverTheCap(t *testing.T) {
 		t.Fatalf("warm plan for one consumer: %v", err)
 	}
 }
+
+func TestLiteralWrappedRunCarriesItsCommandSource(t *testing.T) {
+	plan := CheckPlan{Name: "command", Run: RunSpec{Command: "echo hello", KeepFailed: true}}
+	nodes, _, err := NodesForPlans(nil, []CheckPlan{plan}, BundleIdentity{}, ClientIdentity{})
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("literal nodes: %d, %v", len(nodes), err)
+	}
+	run := nodes[0].Run
+	if run.CommandSource == nil || run.CommandSource.Command != plan.Run.Command {
+		t.Fatal("missing literal command source")
+	}
+	if rendered, err := RenderCommandSource(*run.CommandSource); err != nil || rendered != run.Command {
+		t.Fatalf("literal source did not reproduce the executed command: %v", err)
+	}
+}

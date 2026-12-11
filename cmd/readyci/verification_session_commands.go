@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/DeanStr/readyci-cli/internal/api"
@@ -94,12 +92,9 @@ func retrySessionCommand(args []string) error {
 	if fs.NArg() != 1 {
 		return cliConfigError("usage: readyci sessions retry [--detach] [--json] SESSION_ID", nil)
 	}
-	token, err := effectiveAPIToken(*apiURL, *apiToken)
+	token, err := executionAPIToken(*apiURL, *apiToken)
 	if err != nil {
 		return err
-	}
-	if strings.TrimSpace(token) == "" && !localAPIEndpoint(*apiURL) {
-		return cliAuthMissingError("No Ready CI credential is available.", nil)
 	}
 	client := api.NewClient(*apiURL, api.WithToken(token))
 	ctx, interruption, stop := interruptContext(context.Background())
@@ -204,12 +199,9 @@ func rerunSessionCommand(args []string) error {
 	if progress.mode == agentProgressLogs {
 		return cliConfigError("progress mode logs is not available for verification sessions; use readyci runs logs for a node run", nil)
 	}
-	token, err := effectiveAPIToken(*apiURL, *apiToken)
+	token, err := executionAPIToken(*apiURL, *apiToken)
 	if err != nil {
 		return err
-	}
-	if strings.TrimSpace(token) == "" && !localAPIEndpoint(*apiURL) {
-		return cliAuthMissingError("No Ready CI credential is available.", nil)
 	}
 	client := api.NewClient(*apiURL, api.WithToken(token))
 	ctx, stop := signalContext()
@@ -274,33 +266,7 @@ func rerunSessionCommand(args []string) error {
 }
 
 func validateVerificationRerunRecipe(recipe preflightapi.VerificationRecipe) error {
-	return validateVerificationRecipe(recipe, true)
-}
-
-func validateVerificationRecipe(recipe preflightapi.VerificationRecipe, requireRerunnable bool) error {
-	if recipe.Purpose != "" && recipe.Purpose != preflightapi.ExecutionPurpose {
-		return fmt.Errorf("unsupported session recipe purpose %q", recipe.Purpose)
-	}
-	if recipe.SchemaVersion != preflightapi.VerificationRecipeSchemaVersion {
-		return fmt.Errorf("unsupported schema version %q", recipe.SchemaVersion)
-	}
-	if requireRerunnable && !recipe.Rerunnable {
-		return errors.New("recipe is marked non-rerunnable")
-	}
-	if recipe.Source == nil {
-		return errors.New("source packaging contract is missing")
-	}
-	if strings.TrimSpace(recipe.Digest) == "" {
-		return errors.New("recipe digest is missing")
-	}
-	digest, err := preflightapi.VerificationRecipeDigest(recipe)
-	if err != nil {
-		return err
-	}
-	if recipe.Digest != digest {
-		return errors.New("recipe digest does not match its contents")
-	}
-	return nil
+	return preflightapi.ValidateRecordedVerificationRecipe(recipe, true)
 }
 
 func outputVerificationSession(session preflightapi.VerificationSession, jsonOutput bool, apiURL string) error {

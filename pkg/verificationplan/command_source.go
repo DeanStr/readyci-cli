@@ -11,12 +11,11 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 )
 
-// commandSourceForRun returns the source a planner sends with a run that
-// requests secrets and whose command needed a wrapper, or nil. Without it the
-// control plane can only hash the generated script, which no reviewer can
-// approve by naming the check's command.
-func commandSourceForRun(options RunSpec) *preflightapi.RunCommandSource {
-	if options.SecretsRequested == nil || !*options.SecretsRequested || !runRequiresCommandWrapper(options) {
+// A wrapped literal needs a source to identify the submitted command in run
+// detail. A secret check needs it for approval of the authored command.
+func commandSourceForRun(options RunSpec, literal bool) *preflightapi.RunCommandSource {
+	requestsSecrets := options.SecretsRequested != nil && *options.SecretsRequested
+	if (!literal && !requestsSecrets) || !runRequiresCommandWrapper(options) {
 		return nil
 	}
 	cacheRequirements := options.CacheRuntimeRequirements
@@ -68,7 +67,7 @@ func ValidateSecretCommandSource(name string, run RunSpec) error {
 	if err := validateJobContainer(run); err != nil {
 		return fmt.Errorf("check %q requests secrets: %w: %w", name, ErrInvalidCommandSource, err)
 	}
-	source := commandSourceForRun(run)
+	source := commandSourceForRun(run, false)
 	if source == nil {
 		return nil
 	}

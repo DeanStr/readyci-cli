@@ -47,6 +47,12 @@ func CommandForRunSpec(options RunSpec) (string, error) {
 	if err := validateJobContainer(options); err != nil {
 		return "", err
 	}
+	if options.StandaloneCommand {
+		if runRequiresCommandWrapper(options) || len(options.Steps) > 0 {
+			return "", fmt.Errorf("a stored standalone command cannot be wrapped")
+		}
+		return options.Command, nil
+	}
 	if strings.TrimSpace(options.Command) != "" && len(options.Steps) > 0 {
 		return strings.TrimSpace(options.Command), nil
 	}

@@ -123,7 +123,7 @@ func TestExecutionRerunPreservesRetryResolution(t *testing.T) {
 			}
 			for _, configRetries := range []int{2, 4} {
 				writeConfig(configRetries)
-				prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: original.Recipe}, server.URL)
+				prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: original.Recipe, Plan: original.Plan}, server.URL)
 				if err != nil {
 					t.Fatal(err)
 				}

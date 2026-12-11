@@ -234,6 +234,7 @@ func printFullUsage() {
 	fmt.Fprintln(os.Stderr, "  readyci groups logs [--api-url URL] [--token TOKEN] [--tail N] GROUP_ID")
 	fmt.Fprintln(os.Stderr, "  readyci groups cancel [--api-url URL] [--token TOKEN] [--reason TEXT] [--json] GROUP_ID")
 	fmt.Fprintln(os.Stderr, "  readyci runs latest [--api-url URL] [--token TOKEN] [--project PROJECT] [--status STATUS] [--by-idempotency-key KEY] [--json]")
+	fmt.Fprintln(os.Stderr, "  readyci runs rerun [--api-url URL] [--token TOKEN] [--json] RUN_ID")
 	fmt.Fprintln(os.Stderr, "  readyci runs status [--api-url URL] [--token TOKEN] [--admin-token TOKEN] [--json] RUN_ID")
 	fmt.Fprintln(os.Stderr, "  readyci runs explain [--api-url URL] [--token TOKEN] [--json] RUN_ID")
 	fmt.Fprintln(os.Stderr, "  readyci runs logs [--api-url URL] [--token TOKEN] [--json|--jsonl] [--summary] [--tail N] [--errors-only] [--include-lifecycle] [--phase PHASE] [--step STEP] [--service SERVICE] RUN_ID")

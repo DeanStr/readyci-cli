@@ -436,6 +436,14 @@ func effectiveAPIToken(apiURL, token string) (string, error) {
 	return credential.Token, nil
 }
 
+func executionAPIToken(apiURL, token string) (string, error) {
+	token, err := effectiveAPIToken(apiURL, token)
+	if err == nil && token == "" && !localAPIEndpoint(apiURL) {
+		return "", cliAuthMissingError("No Ready CI credential is available.", nil)
+	}
+	return token, err
+}
+
 func cliLoginURL(apiURL, callbackURL, ssoSlug, codeChallenge string) string {
 	base := normalizeAPIURL(apiURL)
 	query := url.Values{"redirect_uri": {callbackURL}, "code_challenge": {codeChallenge}, "code_challenge_method": {"S256"}}

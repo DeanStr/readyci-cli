@@ -437,7 +437,7 @@ func knownInvocationSubcommand(root, candidate string) bool {
 		"fixtures":  {"update": true},
 		"groups":    {"cancel": true, "latest": true, "logs": true, "status": true},
 		"project":   {"policy": true},
-		"runs":      {"artifacts": true, "cancel": true, "explain": true, "latest": true, "logs": true, "status": true},
+		"runs":      {"artifacts": true, "cancel": true, "explain": true, "latest": true, "logs": true, "rerun": true, "status": true},
 		"sessions":  {"cancel": true, "get": true, "rerun": true, "retry": true, "watch": true},
 	}
 	return known[root][candidate]

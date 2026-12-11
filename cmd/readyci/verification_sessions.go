@@ -129,6 +129,9 @@ func createAndWatchVerificationSession(options verificationSessionOptions) (sess
 	}
 	req.Recipe.Purpose = options.Purpose
 	req.Recipe.Command = options.Command
+	if options.Command != "" && len(plans) == 1 {
+		req.Recipe.LiteralRunOptions = plans[0].LiteralRunOptions
+	}
 	req.Recipe.WarmChecks = options.WarmChecks
 	req.Recipe.SkipConfirm = options.SkipConfirm
 	req.Recipe.SkipWarm = options.SkipWarm

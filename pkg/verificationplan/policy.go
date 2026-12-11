@@ -170,18 +170,22 @@ func splitCSV(value string) []string {
 
 // ValidateNetworkAllowlistUse checks allowlist/mode consistency.
 func ValidateNetworkAllowlistUse(networkMode string, allowlist []string) error {
-	if networkMode == "allowlist" && len(allowlist) == 0 {
-		return errors.New("network allowlist is required when network mode is allowlist")
-	}
-	if networkMode != "allowlist" && len(allowlist) > 0 {
-		return errors.New("network allowlist requires network mode allowlist")
-	}
+	_, err := NormalizeRunNetworkAllowlist(networkMode, allowlist)
+	return err
+}
+
+// NormalizeRunNetworkAllowlist validates the mode and returns only the target hosts.
+func NormalizeRunNetworkAllowlist(networkMode string, allowlist []string) ([]string, error) {
 	if networkMode == "allowlist" {
-		if _, err := netpolicy.NormalizeAllowlistEntries(allowlist); err != nil {
-			return err
+		if len(allowlist) == 0 {
+			return nil, errors.New("network allowlist is required when network mode is allowlist")
 		}
+		return netpolicy.NormalizeAllowlistEntries(allowlist)
 	}
-	return nil
+	if len(allowlist) > 0 {
+		return nil, errors.New("network allowlist requires network mode allowlist")
+	}
+	return allowlist, nil
 }
 
 // MergeResourceDefaults overlays check resource defaults on project defaults.

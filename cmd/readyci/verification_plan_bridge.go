@@ -411,10 +411,12 @@ func checkPlansWithSourceViews(plans []checkRunPlan, bundle syncbundlebuild.Buil
 func checkPlansForPlanning(plans []checkRunPlan) []verificationplan.CheckPlan {
 	out := make([]verificationplan.CheckPlan, 0, len(plans))
 	for _, plan := range plans {
+		run := runSpecFromRemoteRunOptions(plan.Options)
+		run.StandaloneCommand = plan.LiteralRunOptions.IsStandalone()
 		out = append(out, verificationplan.CheckPlan{
 			DependencyWarmTargets: append([]string(nil), plan.DependencyWarmTargets...),
 			Name:                  plan.Name,
-			Run:                   runSpecFromRemoteRunOptions(plan.Options),
+			Run:                   run,
 			LogicalChildID:        plan.Options.LogicalChildID,
 			LogicalChildName:      plan.Options.LogicalChildName,
 			Retries:               plan.Retries,

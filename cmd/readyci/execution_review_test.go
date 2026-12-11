@@ -23,8 +23,13 @@ func captureExecutionRequests(t *testing.T, requests *[]preflightapi.CreateVerif
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/verification-sessions" {
-			var req preflightapi.CreateVerificationSessionRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var payload preflightapi.CreateVerificationSessionPayload
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+				return
+			}
+			req, err := payload.Request()
+			if err != nil {
 				t.Error(err)
 			}
 			*requests = append(*requests, req)

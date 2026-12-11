@@ -48,6 +48,47 @@ func TestAgentJSONContractGoldenSnapshots(t *testing.T) {
 	}
 }
 
+func TestLiteralSessionValidatesPublishedSchema(t *testing.T) {
+	schema := diagnosticJSONSchema(t, "readyci.verification.v0alpha1.schema.json", "/$defs/verificationSession")
+	chdirCLITestRepo(t, "literal-session-schema")
+	runGitForCLITest(t, "init")
+	var requests []preflightapi.CreateVerificationSessionRequest
+	server := captureExecutionRequests(t, &requests)
+	for _, flags := range [][]string{nil, {"--region=", "--runner-size=", "--timeout="}, {"--cache-path", "test cache", "--keep-failed", "--docker=false", "--region", "us-test", "--runner-size", "large", "--timeout", "6m", "--network-mode", "allowlist", "--network-allowlist", "z.example,a.example", "--concurrency-group", "build", "--concurrency-limit", "2"}} {
+		args := append([]string{"--api-url", server.URL, "--project", "review"}, flags...)
+		requests = nil
+		_ = runCommand(append(args, "--", "echo test"))
+		if len(requests) != 1 {
+			t.Fatalf("flags %v: captured %d requests", flags, len(requests))
+		}
+		req, err := preflightapi.NormalizeCreateVerificationSessionRequest(requests[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.Recipe.LiteralRunOptions == nil || req.Recipe.LiteralRunOptions.Runtime == nil {
+			t.Fatal("literal run omitted its recorded options")
+		}
+		session := preflightapi.VerificationSession{
+			SchemaVersion: req.SchemaVersion, SessionID: "group_literal", IdempotencyKey: req.IdempotencyKey, ProjectID: req.ProjectID,
+			State: preflightapi.VerificationStateSealed, Verdict: preflightapi.VerificationVerdictPending, Currentness: preflightapi.VerificationCurrentnessCurrent,
+			Assurance: preflightapi.VerificationAssurance{Scope: preflightapi.VerificationAssuranceScopeConfiguredChecks, Execution: preflightapi.VerificationExecutionAssurancePending, Evaluator: preflightapi.VerificationEvaluatorAssuranceUnassessed},
+			Recipe:    req.Recipe, Snapshot: req.Snapshot, Plan: req.Plan, Coverage: req.Coverage, Nodes: []preflightapi.VerificationNode{},
+			CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		}
+		encoded, err := json.Marshal(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var document any
+		if err := json.Unmarshal(encoded, &document); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(document); err != nil {
+			t.Fatalf("literal flags %v: %v", flags, err)
+		}
+	}
+}
+
 func TestAgentJSONSchemaDocument(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "schema", "readyci.verification.v0alpha1.schema.json"))
 	if err != nil {

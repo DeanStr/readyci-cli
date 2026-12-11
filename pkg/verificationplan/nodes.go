@@ -185,21 +185,22 @@ func NodesForPlans(warmPlans, plans []CheckPlan, bundle BundleIdentity, client C
 				return nil, nil, err
 			}
 			createCommand, createSteps := CommandAndSteps(options, command)
-			commandSource := commandSourceForRun(options)
+			literal := plan.Name == "command" && identity.CommandAlias == "" && options.Command != "" && len(options.Steps) == 0
+			commandSource := commandSourceForRun(options, literal)
 			if commandSource != nil {
 				// Report what the service would refuse while planning, including
 				// in dry runs, rather than at submission.
 				if _, err := normalizeCommandSource(*commandSource); err != nil {
-					return nil, nil, fmt.Errorf("check %q requests secrets: %w: %w", plan.Name, ErrInvalidCommandSource, err)
+					return nil, nil, fmt.Errorf("check %q: %w: %w", plan.Name, ErrInvalidCommandSource, err)
 				}
 				// The service renders the source again and refuses a run whose
 				// command it cannot reproduce. Anything that changes the command
 				// and is missing from the source is caught here, by every plan
-				// with secrets, instead of at submission.
+				// that supplies a source, before submission.
 				if rendered, err := RenderCommandSource(*commandSource); err != nil {
-					return nil, nil, fmt.Errorf("check %q requests secrets: %w: %w", plan.Name, ErrInvalidCommandSource, err)
+					return nil, nil, fmt.Errorf("check %q: %w: %w", plan.Name, ErrInvalidCommandSource, err)
 				} else if rendered != createCommand || len(createSteps) != 0 {
-					return nil, nil, fmt.Errorf("check %q requests secrets, and its command source does not render to its command; this is a defect in Ready CI, not in the configuration", plan.Name)
+					return nil, nil, fmt.Errorf("check %q command source does not render to its command; this is a defect in Ready CI, not in the configuration", plan.Name)
 				}
 			}
 			id := uniqueNodeID(defaultString(identity.LogicalChildID, plan.Name), seen, used)
@@ -230,7 +231,7 @@ func NodesForPlans(warmPlans, plans []CheckPlan, bundle BundleIdentity, client C
 				Phase: item.phase, Condition: condition, MatrixGroup: matrixGroup,
 				Required: true, DependsOn: dependsOn,
 				SuccessDependsOn: successDependsOn,
-				Retry:            preflightapi.VerificationRetryPolicy{MaxAttempts: plan.Retries + 1, RetryableClassifications: []string{preflightapi.ClassificationTransportFailure, preflightapi.ClassificationWorkerUnavailable, preflightapi.ClassificationWorkerInternalError, preflightapi.ClassificationPlatformInternalError}},
+				Retry:            preflightapi.VerificationRetryPolicy{MaxAttempts: plan.Retries + 1, RetryableClassifications: preflightapi.VerificationRetryClassifications("")},
 				Run: preflightapi.CreateRunRequest{
 					EnvironmentRequirements: preflightapi.CloneEnvironmentRequirements(options.EnvironmentRequirements),
 					RuntimeRequirements:     preflightapi.CloneRuntimeRequirements(options.RuntimeRequirements), ProjectID: options.ProjectID, Region: runRequestRegion(options.Region), Image: defaultString(strings.TrimSpace(options.Image), preflightapi.DefaultImage), Command: createCommand, CommandSource: commandSource, CommandAlias: identity.CommandAlias, Steps: createSteps,

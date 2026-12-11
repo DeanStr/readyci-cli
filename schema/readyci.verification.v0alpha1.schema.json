@@ -189,6 +189,7 @@
         "predecessor_id": {"type": "string"},
         "successor_id": {"type": "string"},
         "source_ready": {"type": "boolean"},
+        "checkout_rerun_unavailable_reason": {"type": "string", "minLength": 1},
         "snapshot_retry": {
           "type": "object",
           "additionalProperties": false,
@@ -336,6 +337,49 @@
       "required": ["schema_version", "digest", "rerunnable", "change_mode", "request_secrets", "retry_count", "retry_provided", "source"],
       "properties": {
         "schema_version": {"const": "readyci.verification_recipe.v1"},
+        "literal_run_options": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "runtime": {
+              "type": "object",
+              "additionalProperties": false,
+              "if": {"required": ["standalone"]},
+              "then": {
+                "required": ["docker", "region", "runner_size", "timeout_seconds", "network_mode", "network_allowlist", "concurrency_group", "concurrency_limit"],
+                "properties": {
+                  "region": {"minLength": 1},
+                  "runner_size": {"minLength": 1},
+                  "timeout_seconds": {"minimum": 1},
+                  "network_mode": {"enum": ["none", "default", "allowlist"]}
+                }
+              },
+              "properties": {
+                "standalone": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["image", "cache_mode", "cache_lane_size_bytes", "artifact_paths"],
+                  "properties": {
+                    "image": {"type": "string", "minLength": 1},
+                    "cache_mode": {"enum": ["cache-only", "ephemeral"]},
+                    "cache_lane_size_bytes": {"type": "integer", "minimum": 0},
+                    "artifact_paths": {"type": "array", "items": {"type": "string"}}
+                  }
+                },
+                "docker": {"type": "boolean"},
+                "region": {"type": "string"},
+                "runner_size": {"type": "string"},
+                "timeout_seconds": {"type": "integer", "minimum": 0},
+                "network_mode": {"enum": ["", "none", "default", "allowlist"]},
+                "network_allowlist": {"type": "array", "maxItems": 128, "items": {"type": "string"}},
+                "concurrency_group": {"type": "string"},
+                "concurrency_limit": {"type": "integer", "minimum": 0}
+              }
+            },
+            "cache_paths": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "keep_failed": {"type": "boolean"}
+          }
+        },
         "purpose": {"const": "execution"},
         "warm_checks": {"type":"array", "items":{"type":"string", "minLength":1}},
         "skip_confirm": {"type":"boolean"},

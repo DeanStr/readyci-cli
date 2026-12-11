@@ -28,25 +28,27 @@ func prepareExecutionRerun(previous preflightapi.VerificationSession, apiURL str
 		return prepareWarmChecks(context.Background(), previous.Recipe.WarmChecks, cfg, loaded.Path, resolve, previous.Recipe.SkipConfirm)
 	}
 
-	name := previous.Recipe.Check
-	if previous.Recipe.Command != "" {
-		// An ad hoc command keeps its literal command while current configuration
-		// supplies the environment and source filters for the new workspace.
-		name = "requested-command"
-		cfg.Checks = map[string]config.CheckConfig{name: {Command: previous.Recipe.Command}}
-	}
 	var selected []affectedCheckPlan
-	if name == "" {
+	if previous.Recipe.Command != "" {
+		options, err := previous.LiteralCheckoutRerunOptions()
+		if err != nil {
+			return preparedVerificationSession{}, cliConfigError(err.Error(), err)
+		}
+		resolve.CachePaths = options.CachePaths
+		resolve.KeepFailed = options.KeepFailed
+		plan, err := resolveLiteralRunPlan(cfg, previous.Recipe.Command, resolve, *options.Runtime)
+		if err != nil {
+			return preparedVerificationSession{}, err
+		}
+		selected = []affectedCheckPlan{{Plan: plan}}
+	} else if previous.Recipe.Check == "" {
 		if !shouldUseAffectedRules(cfg, "") {
 			return preparedVerificationSession{}, cliConfigError("cannot rerun affected selection without affected rules; restore the rules or run readyci check NAME explicitly", nil)
 		}
 		selected, _, _, err = buildAgentAffectedRulePlans(context.Background(), ".", cfg, loaded.Path, resolve)
 	} else {
 		var plan checkRunPlan
-		plan, err = resolveCheckRunPlan(name, cfg, resolve)
-		if previous.Recipe.Command != "" {
-			plan.Retries = literalCommandRetries(previous.Recipe.RetryCount, previous.Recipe.RetryProvided)
-		}
+		plan, err = resolveCheckRunPlan(previous.Recipe.Check, cfg, resolve)
 		selected = []affectedCheckPlan{{Plan: plan}}
 	}
 	if err != nil {
@@ -55,9 +57,12 @@ func prepareExecutionRerun(previous preflightapi.VerificationSession, apiURL str
 	if len(selected) == 0 {
 		return preparedVerificationSession{}, cliConfigError("no affected checks selected; use readyci check to inspect the current selection", nil)
 	}
-	warm, err := dependencyWarmPlansForAffected(".", selected, cfg, resolve)
-	if err != nil {
-		return preparedVerificationSession{}, err
+	var warm []affectedCheckPlan
+	if previous.Recipe.Command == "" {
+		warm, err = dependencyWarmPlansForAffected(".", selected, cfg, resolve)
+		if err != nil {
+			return preparedVerificationSession{}, err
+		}
 	}
 	all := append(append([]affectedCheckPlan{}, warm...), selected...)
 	first := selected[0].Plan.Options

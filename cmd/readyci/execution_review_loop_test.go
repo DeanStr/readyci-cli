@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,7 +41,7 @@ func TestExplicitAffectedCheckUsesNamedCheckSourcePolicy(t *testing.T) {
 		if requests[0].Snapshot.Digest != requests[1].Snapshot.Digest {
 			t.Errorf("explicit affected check ignores configured include_untracked=%t", include)
 		}
-		prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: requests[0].Recipe}, server.URL)
+		prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: requests[0].Recipe, Plan: requests[0].Plan}, server.URL)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,6 +52,188 @@ func TestExplicitAffectedCheckUsesNamedCheckSourcePolicy(t *testing.T) {
 		if manifest.SnapshotDigest != requests[0].Snapshot.Digest {
 			t.Errorf("unchanged named-check rerun changed snapshot for include_untracked=%t", include)
 		}
+	}
+}
+
+func TestExecutionRerunRejectsUnsupportedLiteralPlans(t *testing.T) {
+	for name, nodes := range map[string][]preflightapi.VerificationNodePlan{
+		"setup":             {{ID: "setup"}, {ID: "check", DependsOn: []string{"setup"}}},
+		"optional":          {{ID: "check", Kind: "check"}},
+		"custom setup":      {{ID: "check", Kind: "check", Required: true, Run: preflightapi.CreateRunRequest{Command: "wrapped", CommandSource: &preflightapi.RunCommandSource{Command: "make test", Prepare: []string{"make setup"}}}}},
+		"service":           {{ID: "check", Kind: "check", Required: true, Run: preflightapi.CreateRunRequest{Command: "make test", Services: []preflightapi.RunServiceSpec{{Name: "postgres", Type: "postgres"}}}}},
+		"different command": {{ID: "check", Kind: "check", Required: true, Run: preflightapi.CreateRunRequest{Command: "make prepare"}}},
+		"warm":              {{ID: "check", Kind: "check", Required: true, Phase: preflightapi.VerificationNodePhaseWarm}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			previous := preflightapi.VerificationSession{
+				Recipe: preflightapi.VerificationRecipe{Purpose: preflightapi.ExecutionPurpose, Command: "make test"},
+				Plan:   preflightapi.VerificationPlan{Nodes: nodes},
+			}
+			if _, err := prepareExecutionRerun(previous, ""); err == nil {
+				t.Fatal("unsupported literal plan was rebuilt as a required check")
+			}
+		})
+	}
+}
+
+func TestLiteralSessionRerunPreservesRecordedOptions(t *testing.T) {
+	chdirCLITestRepo(t, "literal-cache-rerun")
+	runGitForCLITest(t, "init")
+	writeFileForRepoMapTest(t, ".readyci.yml", "project_id: review\ncache:\n  paths: [build]\n")
+	var requests []preflightapi.CreateVerificationSessionRequest
+	server := captureExecutionRequests(t, &requests)
+	_ = runCommand([]string{"--api-url", server.URL, "--project", "review", "--changes", "staged", "--retry", "2", "--cache-path", "test cache", "--keep-failed", "--", "echo test"})
+	if len(requests) != 1 {
+		t.Fatalf("got %d requests", len(requests))
+	}
+	request := requests[0]
+	prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: request.Recipe, Plan: request.Plan}, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan := prepared.Plans[0]; plan.Options.ChangeMode != "staged" || !plan.RetryProvided || plan.Retries != 2 {
+		t.Fatalf("literal rerun lost staged source mode or two requested retries")
+	}
+	nodes, _, err := verificationNodesForPlans(nil, prepared.Plans, syncbundlebuild.BuildResult{})
+	if err != nil || len(nodes) != 1 || nodes[0].Run.Command != request.Plan.Nodes[0].Run.Command {
+		t.Fatalf("literal rerun lost its recorded cache setup or failed workspace retention: %v", err)
+	}
+	writeFileForRepoMapTest(t, ".readyci.yml", "project_id: review\ncache:\n  paths: [build/cache]\n")
+	prepared, err = prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: request.Recipe, Plan: request.Plan}, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := prepared.Plans[0].Options.CachePaths; !reflect.DeepEqual(got, []string{"build/cache", "test cache"}) {
+		t.Fatalf("rerun cache paths %v, want the current default plus the explicit flag", got)
+	}
+
+}
+
+func TestLiteralRerunPreservesExplicitRuntimeOverrides(t *testing.T) {
+	chdirCLITestRepo(t, "literal-runtime-overrides")
+	runGitForCLITest(t, "init")
+	var requests []preflightapi.CreateVerificationSessionRequest
+	server := captureExecutionRequests(t, &requests)
+	for _, docker := range []bool{true, false} {
+		writeFileForRepoMapTest(t, ".readyci.yml", fmt.Sprintf("project_id: review\nresources:\n  default:\n    docker: %t\n", !docker))
+		requests = nil
+		_ = runCommand([]string{"--api-url", server.URL, fmt.Sprintf("--docker=%t", docker), "--runner-size", "large",
+			"--region", "us-test", "--timeout", "6m", "--concurrency-group", "build", "--concurrency-limit", "2",
+			"--network-mode", "none", "--", "docker version"})
+		if len(requests) != 1 {
+			t.Fatalf("docker=%t: captured %d requests", docker, len(requests))
+		}
+		req := requests[0]
+		prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: req.ProjectID, Recipe: req.Recipe, Plan: req.Plan}, server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := prepared.Plans[0].Options
+		if got.Docker != docker || got.RunnerSize != "large" || got.Region != "us-test" || got.TimeoutSeconds != 360 ||
+			got.NetworkMode != "none" || got.ConcurrencyGroup != "build" || got.ConcurrencyLimit != 2 {
+			t.Fatalf("docker=%t: rerun has docker=%t size=%s region=%s timeout=%d network=%s concurrency=%s/%d", docker, got.Docker, got.RunnerSize, got.Region, got.TimeoutSeconds, got.NetworkMode, got.ConcurrencyGroup, got.ConcurrencyLimit)
+		}
+	}
+}
+
+func TestLiteralRerunIgnoresBlankRuntimeEnvironment(t *testing.T) {
+	chdirCLITestRepo(t, "literal-blank-runtime")
+	runGitForCLITest(t, "init")
+	writeFileForRepoMapTest(t, ".readyci.yml", "project_id: review\nregion: us-test\nresources:\n  default:\n    size: large\n    timeout: 3m\nnetwork:\n  mode: allowlist\n  allowlist: [a.example]\n")
+	t.Setenv("READYCI_REGION", "  ")
+	t.Setenv("READYCI_RUNNER_SIZE", "  ")
+	t.Setenv("READYCI_TIMEOUT", "  ")
+	t.Setenv("READYCI_NETWORK_ALLOWLIST", "  ")
+	var requests []preflightapi.CreateVerificationSessionRequest
+	server := captureExecutionRequests(t, &requests)
+	_ = runCommand([]string{"--api-url", server.URL, "make test"})
+	if len(requests) != 1 {
+		t.Fatalf("captured %d requests", len(requests))
+	}
+	req := requests[0]
+	runtime, run := req.Recipe.LiteralRunOptions.Runtime, req.Plan.Nodes[0].Run
+	if runtime.Region != nil || runtime.RunnerSize != nil || run.Region != "us-test" || run.RunnerSize != "large" {
+		t.Fatalf("blank region or size was recorded or displaced checkout defaults: %q, %q", run.Region, run.RunnerSize)
+	}
+	if runtime.TimeoutSeconds != nil || run.TimeoutSeconds != 180 || runtime.NetworkAllowlist != nil || !reflect.DeepEqual(run.NetworkAllowlist, []string{"a.example"}) {
+		t.Fatalf("blank timeout or network environment replaced the checkout defaults: timeout=%d, allowlist=%v", run.TimeoutSeconds, run.NetworkAllowlist)
+	}
+	if _, err := preflightapi.NormalizeCreateVerificationSessionRequest(req); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLiteralRunRecordsCanonicalRuntimeFromEnvironment(t *testing.T) {
+	chdirCLITestRepo(t, "literal-inline-runtime")
+	runGitForCLITest(t, "init")
+	writeFileForRepoMapTest(t, ".readyci.yml", "project_id: review\nregion: checkout-region\nresources:\n  default:\n    size: small\n    timeout: 1m\nnetwork:\n  mode: allowlist\n  allowlist: [checkout.example]\n")
+	t.Setenv("READYCI_REGION", "env-region")
+	t.Setenv("READYCI_RUNNER_SIZE", "large")
+	t.Setenv("READYCI_TIMEOUT", "15m")
+	t.Setenv("READYCI_NETWORK_MODE", "allowlist")
+	t.Setenv("READYCI_NETWORK_ALLOWLIST", "https://User@Env.example/path?view=short")
+	var requests []preflightapi.CreateVerificationSessionRequest
+	server := captureExecutionRequests(t, &requests)
+	capture := func(flags ...string) preflightapi.CreateVerificationSessionRequest {
+		t.Helper()
+		requests = nil
+		err := runCommand(append(append([]string{"--api-url", server.URL}, flags...), "--", "make test"))
+		if len(requests) != 1 {
+			t.Fatalf("captured %d requests: %v", len(requests), err)
+		}
+		return requests[0]
+	}
+	ordinary := capture()
+	hosts := []string{"env.example"}
+	run := ordinary.Plan.Nodes[0].Run
+	if run.Region != "env-region" || run.RunnerSize != "large" || run.TimeoutSeconds != 900 || !reflect.DeepEqual(run.NetworkAllowlist, hosts) ||
+		!reflect.DeepEqual(*ordinary.Recipe.LiteralRunOptions.Runtime.NetworkAllowlist, hosts) {
+		t.Error("ordinary run did not record the shell defaults with only canonical hosts")
+	}
+
+}
+
+func TestLiteralRerunPreservesExplicitClearsAgainstEnvironment(t *testing.T) {
+	chdirCLITestRepo(t, "literal-clear-runtime")
+	runGitForCLITest(t, "init")
+	writeFileForRepoMapTest(t, ".readyci.yml", "project_id: review\nregion: us-east-1\nresources:\n  default:\n    size: small\n    timeout: 1m\n")
+	t.Setenv("READYCI_REGION", "us-west-1")
+	t.Setenv("READYCI_RUNNER_SIZE", "large")
+	t.Setenv("READYCI_TIMEOUT", "15m")
+	var requests []preflightapi.CreateVerificationSessionRequest
+	server := captureExecutionRequests(t, &requests)
+	_ = runCommand([]string{"--api-url", server.URL, "--region=", "--runner-size=", "--timeout=", "--", "make test"})
+	if len(requests) != 1 {
+		t.Fatalf("captured %d requests", len(requests))
+	}
+	req := requests[0]
+	check := func(options *preflightapi.LiteralRunOptions) {
+		t.Helper()
+		encoded, err := json.Marshal(options.Runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields["region"] != "" || fields["runner_size"] != "" || fields["timeout_seconds"] != float64(0) {
+			t.Fatalf("recipe omitted explicit runtime clears: %s", encoded)
+		}
+	}
+	check(req.Recipe.LiteralRunOptions)
+	if _, err := preflightapi.NormalizeCreateVerificationSessionRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	writeFileForRepoMapTest(t, ".readyci.yml", "project_id: review\nregion: next-region\nresources:\n  default:\n    size: xlarge\n    timeout: 2m\n")
+	prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: req.ProjectID, Recipe: req.Recipe, Plan: req.Plan}, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := prepared.Plans[0]
+	check(plan.LiteralRunOptions)
+	if plan.Options.Region != "next-region" || plan.Options.RunnerSize != "xlarge" || plan.Options.TimeoutSeconds != 120 {
+		t.Fatalf("cleared overrides did not follow the updated checkout: %q, %q, %d", plan.Options.Region, plan.Options.RunnerSize, plan.Options.TimeoutSeconds)
 	}
 }
 
@@ -66,9 +249,12 @@ func TestExecutionRerunPreservesAdHocUntrackedSource(t *testing.T) {
 	if len(requests) != 1 {
 		t.Fatalf("expected one request, got %d", len(requests))
 	}
-	prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: requests[0].Recipe}, server.URL)
+	prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: requests[0].Recipe, Plan: requests[0].Plan}, server.URL)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(prepared.Plans) != 1 || prepared.Plans[0].Name != "command" || prepared.Plans[0].Options.CommandAlias != "" {
+		t.Fatal("literal rerun acquired a configured check identity")
 	}
 	manifest, err := syncbundlebuild.SnapshotWithOptions(context.Background(), ".", prepared.BuildOptions)
 	if err != nil {
@@ -76,6 +262,61 @@ func TestExecutionRerunPreservesAdHocUntrackedSource(t *testing.T) {
 	}
 	if !reflect.DeepEqual(requests[0].Snapshot.ChangedFiles, manifest.ChangedFiles) || manifest.SnapshotDigest != requests[0].Snapshot.Digest {
 		t.Fatalf("unchanged ad hoc rerun changed snapshot: original=%v rerun=%v", requests[0].Snapshot.ChangedFiles, manifest.ChangedFiles)
+	}
+}
+
+func TestLargeWrappedLiteralReachesSessionCreation(t *testing.T) {
+	chdirCLITestRepo(t, "large-literal")
+	runGitForCLITest(t, "init")
+	var requests []preflightapi.CreateVerificationSessionRequest
+	server := captureExecutionRequests(t, &requests)
+	// Each argument fits the operating system limit. Together the recipe and
+	// wrapped command fit the API limit, but a third copy would exceed it.
+	arg := strings.Repeat("x", 95000)
+	_ = runCommand([]string{"--api-url", server.URL, "--project", "review", "--keep-failed", "--", "echo", arg, arg, arg, arg})
+	if len(requests) != 1 {
+		t.Fatal("valid large literal was rejected before session creation")
+	}
+}
+
+func TestLiteralRerunUsesRunResourceDefaults(t *testing.T) {
+	chdirCLITestRepo(t, "literal-resource-defaults")
+	runGitForCLITest(t, "init")
+	writeFileForRepoMapTest(t, ".readyci.yml", `project_id: review
+resources:
+  default:
+    size: standard
+    timeout: 10m
+  checks:
+    command:
+      size: large
+      timeout: 55m
+      docker: true
+checks:
+  command:
+    command: echo named
+`)
+	var requests []preflightapi.CreateVerificationSessionRequest
+	server := captureExecutionRequests(t, &requests)
+	_ = runCommand([]string{"--api-url", server.URL, "echo literal"})
+	if len(requests) != 1 {
+		t.Fatalf("expected one literal request, got %d", len(requests))
+	}
+	prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: requests[0].Recipe, Plan: requests[0].Plan}, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, rerun := requests[0].Plan.Nodes[0].Run, prepared.Plans[0].Options
+	if rerun.RunnerSize != first.RunnerSize || rerun.TimeoutSeconds != first.TimeoutSeconds || rerun.Docker != first.Docker {
+		t.Fatalf("rerun size/timeout/docker = %s/%d/%t, want %s/%d/%t", rerun.RunnerSize, rerun.TimeoutSeconds, rerun.Docker, first.RunnerSize, first.TimeoutSeconds, first.Docker)
+	}
+	writeFileForRepoMapTest(t, ".readyci.yml", "project_id: review\nresources:\n  default:\n    size: large\n    timeout: 1m\n    docker: true\n")
+	prepared, err = prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: requests[0].Recipe, Plan: requests[0].Plan}, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current := prepared.Plans[0].Options; current.RunnerSize != "large" || current.TimeoutSeconds != 60 || !current.Docker {
+		t.Fatalf("rerun failed to apply the updated checkout defaults: size=%s timeout=%d docker=%t", current.RunnerSize, current.TimeoutSeconds, current.Docker)
 	}
 }
 
@@ -99,7 +340,7 @@ func TestExecutionRerunExpandsAffectedProfiles(t *testing.T) {
 		if len(requests) != 1 {
 			t.Fatalf("expected one request, got %d", len(requests))
 		}
-		prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: requests[0].Recipe}, server.URL)
+		prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: requests[0].Recipe, Plan: requests[0].Plan}, server.URL)
 		if err != nil {
 			t.Errorf("profile rerun: %v", err)
 			continue

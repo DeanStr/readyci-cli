@@ -161,7 +161,7 @@ func basicDetectedProjectTemplate(cwd, projectID, image, profile string, include
 		checks[i] = setupPrepareDetectedCheck(cwd, checks[i])
 	}
 
-	return renderDetectedProjectTemplate(projectID, image, profile, checks, affectedRules, signals, unmatchedChecks), true
+	return renderDetectedProjectTemplate(cwd, projectID, image, profile, checks, affectedRules, signals, unmatchedChecks), true
 }
 
 func appendDetectedAffectedRule(rules []config.AffectedRule, check string, paths ...string) []config.AffectedRule {

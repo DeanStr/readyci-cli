@@ -4,11 +4,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/DeanStr/readyci-cli/pkg/artifactbundle"
+	"github.com/DeanStr/readyci-cli/pkg/netpolicy"
 	"github.com/DeanStr/readyci-cli/pkg/syncbundle"
 )
 
@@ -117,6 +121,16 @@ type VerificationRetryPolicy struct {
 	RetryableClassifications []string `json:"retryable_classifications,omitempty"`
 }
 
+// VerificationRetryClassifications returns the failure classes eligible for
+// automatic retries in a verification or requested execution plan.
+func VerificationRetryClassifications(purpose string) []string {
+	classes := []string{ClassificationTransportFailure, ClassificationWorkerUnavailable, ClassificationWorkerInternalError, ClassificationPlatformInternalError}
+	if purpose == ExecutionPurpose {
+		classes = append(classes, ClassificationDependencyDownloadFailed, ClassificationTimeout)
+	}
+	return classes
+}
+
 type VerificationNodePlan struct {
 	Source           *VerificationNodeSource `json:"source,omitempty"`
 	ID               string                  `json:"id"`
@@ -187,9 +201,10 @@ type VerificationPlanDivergence struct {
 // successor against a new workspace. It never grants plan authority: the
 // service still derives and authorizes the execution plan from trusted policy.
 type VerificationRecipe struct {
-	SkipWarm    bool     `json:"skip_warm,omitempty"`
-	WarmChecks  []string `json:"warm_checks,omitempty"`
-	SkipConfirm bool     `json:"skip_confirm,omitempty"`
+	LiteralRunOptions *LiteralRunOptions `json:"literal_run_options,omitempty"`
+	SkipWarm          bool               `json:"skip_warm,omitempty"`
+	WarmChecks        []string           `json:"warm_checks,omitempty"`
+	SkipConfirm       bool               `json:"skip_confirm,omitempty"`
 	// Purpose is immutable and never grants plan authority. Empty means verification.
 	Command        string                    `json:"command,omitempty"`
 	Purpose        string                    `json:"purpose,omitempty"`
@@ -231,6 +246,234 @@ type CreateVerificationSessionRequest struct {
 	Snapshot       VerificationSnapshot `json:"snapshot"`
 	Coverage       VerificationCoverage `json:"coverage"`
 	Plan           VerificationPlan     `json:"plan"`
+}
+
+// CreateVerificationSessionPayload is the HTTP representation. A literal
+// recipe can reference the authored command already carried by a sealed node.
+type CreateVerificationSessionPayload struct {
+	CreateVerificationSessionRequest
+	RecipeCommandFromNode string `json:"recipe_command_from_node,omitempty"`
+}
+
+func (node VerificationNodePlan) normalizedPhase() string {
+	if phase := strings.TrimSpace(node.Phase); phase != "" {
+		return phase
+	}
+	return VerificationNodePhaseVerify
+}
+
+// Allowlist URLs may contain private components. Only their host belongs in a
+// persisted recipe or a command returned to a reader.
+func (options *LiteralRunOptions) withCanonicalAllowlist() (*LiteralRunOptions, error) {
+	if options == nil || options.Runtime == nil || options.Runtime.NetworkAllowlist == nil {
+		return options, nil
+	}
+	hosts := []string{}
+	if entries := *options.Runtime.NetworkAllowlist; len(entries) > 0 {
+		var err error
+		hosts, err = netpolicy.NormalizeAllowlistEntries(entries)
+		if err != nil {
+			return nil, errors.New("invalid literal network allowlist")
+		}
+	}
+	runtime := *options.Runtime
+	runtime.NetworkAllowlist = &hosts
+	canonical := *options
+	canonical.Runtime = &runtime
+	return &canonical, nil
+}
+
+// LiteralRerunOptions returns the explicit options the CLI can reapply while
+// resolving current checkout defaults. A nil record predates flag provenance.
+func (node VerificationNodePlan) LiteralRerunOptions(recipe VerificationRecipe) (*LiteralRerunOptions, error) {
+	if node.Kind != "check" || !node.Required || node.normalizedPhase() != VerificationNodePhaseVerify ||
+		node.MatrixGroup != "" || node.Source != nil || len(node.DependsOn) != 0 || len(node.SuccessDependsOn) != 0 {
+		return nil, errors.New("literal reruns require one required verify check without a matrix, source projection, or prerequisites")
+	}
+	// These are per-check requirements; the literal planner cannot provision them.
+	if len(node.Run.Services) != 0 || len(node.Run.Steps) != 0 || len(node.Run.RuntimeRequirements) != 0 ||
+		len(node.Run.WorkerSelector) != 0 || node.Run.MatrixVariant != "" {
+		return nil, errors.New("the recorded check requires services, steps, runtimes, or worker selection the literal CLI cannot reproduce")
+	}
+	if err := node.validateLiteralSecretRequest(recipe); err != nil {
+		return nil, err
+	}
+	source := node.Run.CommandSource
+	if source == nil {
+		source = &RunCommandSource{}
+	}
+	if len(source.Env) != 0 || len(source.Steps) != 0 || len(source.Prepare) != 0 || len(source.Post) != 0 ||
+		len(source.Always) != 0 || len(source.CacheRuntimeRequirements) != 0 || source.CacheDependencyCheck != "" || source.CacheContainer != "" {
+		return nil, errors.New("the recorded wrapper has setup the literal CLI cannot reproduce")
+	}
+	options := &LiteralRerunOptions{}
+	if recipe.ChangeMode != syncbundle.ChangeModeWorking {
+		options.ChangeMode = recipe.ChangeMode
+	}
+	if recipe.RetryProvided {
+		options.RetryCount = &recipe.RetryCount
+	}
+	recorded, err := recipe.LiteralRunOptions.withCanonicalAllowlist()
+	if err != nil {
+		return nil, err
+	}
+	if recorded == nil || recorded.Runtime == nil {
+		return nil, errors.New("the session did not record its explicit literal runtime overrides")
+	}
+	retries := 0
+	if recipe.RetryProvided {
+		retries = recipe.RetryCount
+	}
+	if retries < 0 || retries > 9 || node.Retry.MaxAttempts != retries+1 {
+		return nil, errors.New("the literal recipe retry count does not match the sealed attempt limit")
+	}
+	if retries > 0 && !slices.Equal(normalizedStrings(node.Retry.RetryableClassifications), normalizedStrings(VerificationRetryClassifications(ExecutionPurpose))) {
+		return nil, errors.New("the sealed retry classifications cannot be reproduced by the literal CLI")
+	}
+	if err := recorded.Runtime.validateSealedRun(node.Run); err != nil {
+		return nil, err
+	}
+	if recorded.KeepFailed != source.KeepFailed {
+		return nil, errors.New("the recorded keep-failed flag does not match the executed wrapper")
+	}
+	if recorded.KeepFailed && !slices.ContainsFunc(node.Run.ArtifactPaths, artifactbundle.IsFailedWorkspaceArtifactPattern) {
+		return nil, errors.New("the recorded keep-failed flag requires the failed-workspace archive in the sealed artifact paths")
+	}
+	if len(recorded.CachePaths) > 0 {
+		paths := make(map[string]bool, len(source.CachePaths))
+		for _, path := range source.CachePaths {
+			paths[path] = true
+		}
+		for _, path := range recorded.CachePaths {
+			if path == "" || !paths[path] {
+				return nil, errors.New("an explicit cache path is missing from the executed wrapper")
+			}
+		}
+	}
+	options.LiteralRunOptions = *recorded
+	return options, nil
+}
+
+func (node VerificationNodePlan) validateLiteralSecretRequest(recipe VerificationRecipe) error {
+	nodeRequested := node.Run.SecretsRequested != nil && *node.Run.SecretsRequested
+	if nodeRequested != recipe.RequestSecrets {
+		return errors.New("the literal recipe secret request does not match the sealed node")
+	}
+	return nil
+}
+
+// Matches checks the effective standalone execution settings against the stored or sealed run.
+func (source StandaloneRunOptions) Matches(image, cacheMode string, laneSize int64, artifacts []string) bool {
+	return source.Image != "" && source.Image == image &&
+		(source.CacheMode == "cache-only" || source.CacheMode == "ephemeral") && source.CacheMode == cacheMode &&
+		source.CacheLaneSizeBytes >= 0 && source.CacheLaneSizeBytes == laneSize && source.ArtifactPaths != nil && slices.Equal(source.ArtifactPaths, artifacts)
+}
+
+func (runtime LiteralRuntimeOptions) validateSealedRun(run CreateRunRequest) error {
+	if runtime.Standalone != nil {
+		if runtime.Docker == nil || runtime.Region == nil || strings.TrimSpace(*runtime.Region) == "" ||
+			runtime.RunnerSize == nil || strings.TrimSpace(*runtime.RunnerSize) == "" || runtime.TimeoutSeconds == nil || *runtime.TimeoutSeconds <= 0 ||
+			runtime.NetworkMode == nil || *runtime.NetworkMode == "" || runtime.NetworkAllowlist == nil ||
+			runtime.ConcurrencyGroup == nil || runtime.ConcurrencyLimit == nil {
+			return errors.New("standalone reruns require every effective runtime setting")
+		}
+		if !runtime.Standalone.Matches(run.Image, run.CacheMode, run.CacheLaneSizeBytes, run.ArtifactPaths) {
+			return errors.New("standalone execution settings do not match the sealed node")
+		}
+		if len(run.EnvironmentRequirements) != 0 || run.CommandSource != nil {
+			return errors.New("a standalone rerun cannot reproduce checkout requirements or a command wrapper")
+		}
+	}
+	if runtime.Docker != nil && *runtime.Docker != run.Docker ||
+		runtime.Region != nil && *runtime.Region != "" && (run.Region == "" || NormalizeRegion(*runtime.Region) != NormalizeRegion(run.Region)) ||
+		runtime.RunnerSize != nil && *runtime.RunnerSize != "" && strings.TrimSpace(*runtime.RunnerSize) != strings.TrimSpace(run.RunnerSize) ||
+		runtime.TimeoutSeconds != nil && *runtime.TimeoutSeconds != 0 && (*runtime.TimeoutSeconds < 0 || *runtime.TimeoutSeconds != run.TimeoutSeconds) ||
+		runtime.NetworkMode != nil && *runtime.NetworkMode != "" && *runtime.NetworkMode != run.NetworkMode {
+		return errors.New("the literal runtime overrides do not match the sealed node")
+	}
+	if runtime.NetworkAllowlist != nil && !slices.Equal(*runtime.NetworkAllowlist, run.NetworkAllowlist) {
+		sealed, err := netpolicy.NormalizeAllowlistEntries(run.NetworkAllowlist)
+		if err != nil || !slices.Equal(*runtime.NetworkAllowlist, sealed) {
+			return errors.New("the literal network allowlist does not match the sealed node")
+		}
+	}
+	if runtime.ConcurrencyGroup != nil || runtime.ConcurrencyLimit != nil {
+		group, limit, err := ResolveConcurrencyOverrides(run.ConcurrencyGroup, run.ConcurrencyLimit, runtime.ConcurrencyGroup, runtime.ConcurrencyLimit)
+		if err != nil || group != run.ConcurrencyGroup || limit != run.ConcurrencyLimit {
+			return errors.New("the literal concurrency overrides do not match the sealed node")
+		}
+	}
+	return nil
+}
+
+// SubmittedLiteralCommand returns the authored input when it matches the node.
+func (node VerificationNodePlan) SubmittedLiteralCommand(recipe string) (string, bool) {
+	matches := false
+	if source := node.Run.CommandSource; source != nil {
+		matches = source.Command == recipe
+	} else {
+		matches = BareLiteralCommandMatches(recipe, node.Run.Command)
+	}
+	return ConfirmedLiteralCommand(recipe, node.ID, node.Run.CommandAlias, matches)
+}
+
+// BareLiteralCommandMatches accounts for a bare renderer trimming its input.
+func BareLiteralCommandMatches(recipe, command string) bool {
+	return command == recipe || command == strings.TrimSpace(recipe)
+}
+
+// ConfirmedLiteralCommand projects the confirmed authored input of a literal node.
+// Older CLI reruns named their literal node requested-command.
+func ConfirmedLiteralCommand(recipe, nodeID, alias string, commandMatches bool) (string, bool) {
+	literal := recipe != "" && (alias == "" || (nodeID == "requested-command" && alias == "requested-command"))
+	if literal && commandMatches && strings.TrimSpace(recipe) != "" {
+		return recipe, true
+	}
+	return "", literal
+}
+
+func (node VerificationNodePlan) literalSourceCommand() string {
+	if node.normalizedPhase() != VerificationNodePhaseVerify || node.Run.CommandAlias != "" || len(node.Run.Steps) != 0 {
+		return ""
+	}
+	if source := node.Run.CommandSource; source != nil {
+		return source.Command
+	}
+	return node.Run.Command
+}
+
+func (req CreateVerificationSessionRequest) Payload() CreateVerificationSessionPayload {
+	payload := CreateVerificationSessionPayload{CreateVerificationSessionRequest: req}
+	if req.Recipe.Purpose == ExecutionPurpose && req.Recipe.Check == "" && req.Recipe.Command != "" {
+		for _, node := range req.Plan.Nodes {
+			if node.ID != "" && node.literalSourceCommand() == req.Recipe.Command {
+				payload.RecipeCommandFromNode = node.ID
+				payload.Recipe.Command = ""
+				break
+			}
+		}
+	}
+	return payload
+}
+
+// Request restores the canonical recipe before normal admission, idempotency
+// and source validation. The plan and its full rendered command stay intact.
+func (payload CreateVerificationSessionPayload) Request() (CreateVerificationSessionRequest, error) {
+	req := payload.CreateVerificationSessionRequest
+	id := payload.RecipeCommandFromNode
+	if id == "" {
+		return req, nil
+	}
+	if req.Recipe.Purpose != ExecutionPurpose || req.Recipe.Command != "" || req.Recipe.Check != "" {
+		return req, fmt.Errorf("recipe_command_from_node requires a literal execution without another command or check")
+	}
+	for _, node := range req.Plan.Nodes {
+		if command := node.literalSourceCommand(); node.ID == id && command != "" {
+			req.Recipe.Command = command
+			return req, nil
+		}
+	}
+	return req, fmt.Errorf("recipe_command_from_node %q must identify a verification-phase literal node with a command", id)
 }
 
 // RetryVerificationSessionRequest creates one idempotent successor using the
@@ -360,47 +603,72 @@ type VerificationClientError struct {
 }
 
 type VerificationSession struct {
-	SchemaVersion          string                              `json:"schema_version"`
-	SessionID              string                              `json:"session_id"`
-	IdempotencyKey         string                              `json:"idempotency_key"`
-	TaskID                 string                              `json:"task_id,omitempty"`
-	TeamID                 string                              `json:"team_id,omitempty"`
-	ProjectID              string                              `json:"project_id"`
-	PredecessorID          string                              `json:"predecessor_id,omitempty"`
-	SuccessorID            string                              `json:"successor_id,omitempty"`
-	Intent                 string                              `json:"intent,omitempty"`
-	Goal                   string                              `json:"goal,omitempty"`
-	Recipe                 VerificationRecipe                  `json:"recipe"`
-	SecretsRequested       bool                                `json:"secrets_requested"`
-	SecretsAuthorized      bool                                `json:"secrets_authorized"`
-	SourceReady            bool                                `json:"source_ready"`
-	SnapshotRetry          *VerificationSnapshotRetry          `json:"snapshot_retry,omitempty"`
-	State                  string                              `json:"state"`
-	Verdict                string                              `json:"verdict"`
-	Assurance              VerificationAssurance               `json:"assurance"`
-	Classification         string                              `json:"classification,omitempty"`
-	TerminalReason         string                              `json:"terminal_reason,omitempty"`
-	Currentness            string                              `json:"currentness"`
-	CurrentSnapshotDigest  string                              `json:"current_snapshot_digest,omitempty"`
-	CurrentnessObservation *VerificationCurrentnessObservation `json:"currentness_observation,omitempty"`
-	Snapshot               VerificationSnapshot                `json:"snapshot"`
-	Coverage               VerificationCoverage                `json:"coverage"`
-	Plan                   VerificationPlan                    `json:"plan"`
-	ProposedPlan           *VerificationPlan                   `json:"proposed_plan,omitempty"`
-	PlanAuthorization      *VerificationPlanAuthorization      `json:"plan_authorization,omitempty"`
-	PlanDivergence         *VerificationPlanDivergence         `json:"plan_divergence,omitempty"`
-	Nodes                  []VerificationNode                  `json:"nodes"`
-	CreatedAt              time.Time                           `json:"created_at"`
-	UpdatedAt              time.Time                           `json:"updated_at"`
-	CompletedAt            *time.Time                          `json:"completed_at,omitempty"`
-	ResultDigest           string                              `json:"result_digest,omitempty"`
-	ClientInterruption     *VerificationClientInterruption     `json:"client_interruption,omitempty"`
-	ClientError            *VerificationClientError            `json:"client_error,omitempty"`
+	SchemaVersion                  string                              `json:"schema_version"`
+	SessionID                      string                              `json:"session_id"`
+	IdempotencyKey                 string                              `json:"idempotency_key"`
+	TaskID                         string                              `json:"task_id,omitempty"`
+	TeamID                         string                              `json:"team_id,omitempty"`
+	ProjectID                      string                              `json:"project_id"`
+	PredecessorID                  string                              `json:"predecessor_id,omitempty"`
+	SuccessorID                    string                              `json:"successor_id,omitempty"`
+	Intent                         string                              `json:"intent,omitempty"`
+	Goal                           string                              `json:"goal,omitempty"`
+	Recipe                         VerificationRecipe                  `json:"recipe"`
+	SecretsRequested               bool                                `json:"secrets_requested"`
+	SecretsAuthorized              bool                                `json:"secrets_authorized"`
+	SourceReady                    bool                                `json:"source_ready"`
+	CheckoutRerunUnavailableReason string                              `json:"checkout_rerun_unavailable_reason,omitempty"`
+	SnapshotRetry                  *VerificationSnapshotRetry          `json:"snapshot_retry,omitempty"`
+	State                          string                              `json:"state"`
+	Verdict                        string                              `json:"verdict"`
+	Assurance                      VerificationAssurance               `json:"assurance"`
+	Classification                 string                              `json:"classification,omitempty"`
+	TerminalReason                 string                              `json:"terminal_reason,omitempty"`
+	Currentness                    string                              `json:"currentness"`
+	CurrentSnapshotDigest          string                              `json:"current_snapshot_digest,omitempty"`
+	CurrentnessObservation         *VerificationCurrentnessObservation `json:"currentness_observation,omitempty"`
+	Snapshot                       VerificationSnapshot                `json:"snapshot"`
+	Coverage                       VerificationCoverage                `json:"coverage"`
+	Plan                           VerificationPlan                    `json:"plan"`
+	ProposedPlan                   *VerificationPlan                   `json:"proposed_plan,omitempty"`
+	PlanAuthorization              *VerificationPlanAuthorization      `json:"plan_authorization,omitempty"`
+	PlanDivergence                 *VerificationPlanDivergence         `json:"plan_divergence,omitempty"`
+	Nodes                          []VerificationNode                  `json:"nodes"`
+	CreatedAt                      time.Time                           `json:"created_at"`
+	UpdatedAt                      time.Time                           `json:"updated_at"`
+	CompletedAt                    *time.Time                          `json:"completed_at,omitempty"`
+	ResultDigest                   string                              `json:"result_digest,omitempty"`
+	ClientInterruption             *VerificationClientInterruption     `json:"client_interruption,omitempty"`
+	ClientError                    *VerificationClientError            `json:"client_error,omitempty"`
 	// Warnings reflect currently retained diagnostic reports. They never change
 	// the execution verdict, classification, or immutable result digest.
 	Warnings []DiagnosticWarning `json:"warnings,omitempty"`
 	// SourceCompletionTimings is request-local diagnostics, excluded from the result digest.
 	SourceCompletionTimings *PhaseTimings `json:"source_completion_timings,omitempty"`
+}
+
+// LiteralCheckoutRerunOptions validates the recorded literal against its entire sealed plan.
+func (session VerificationSession) LiteralCheckoutRerunOptions() (*LiteralRerunOptions, error) {
+	if len(session.Plan.Nodes) != 1 {
+		return nil, errors.New("literal session reruns require one required verify check without a matrix, source projection, or prerequisites")
+	}
+	node := session.Plan.Nodes[0]
+	if command, _ := node.SubmittedLiteralCommand(session.Recipe.Command); command == "" {
+		return nil, errors.New("the literal command does not match the recorded check")
+	}
+	return node.LiteralRerunOptions(session.Recipe)
+}
+
+// ValidateCheckoutRerun checks the recorded inputs independently of the current checkout.
+func (session VerificationSession) ValidateCheckoutRerun() error {
+	if err := ValidateRecordedVerificationRecipe(session.Recipe, true); err != nil {
+		return err
+	}
+	if session.Recipe.Purpose == ExecutionPurpose && session.Recipe.Command != "" {
+		_, err := session.LiteralCheckoutRerunOptions()
+		return err
+	}
+	return nil
 }
 
 // VerificationSnapshotRetry is a service-derived recovery projection. It does
@@ -415,27 +683,32 @@ type MarkVerificationSessionStaleRequest struct {
 }
 
 type VerificationSessionSummary struct {
-	SessionID      string     `json:"session_id"`
-	TeamID         string     `json:"team_id,omitempty"`
-	TaskID         string     `json:"task_id,omitempty"`
-	ProjectID      string     `json:"project_id"`
-	Intent         string     `json:"intent,omitempty"`
-	Goal           string     `json:"goal,omitempty"`
-	State          string     `json:"state"`
-	Verdict        string     `json:"verdict"`
-	Currentness    string     `json:"currentness"`
-	PlanAuthority  string     `json:"plan_authority"`
-	Classification string     `json:"classification,omitempty"`
-	CoverageGap    bool       `json:"coverage_gap"`
-	ChainLength    int        `json:"chain_length"`
-	PredecessorID  string     `json:"predecessor_id,omitempty"`
-	SuccessorID    string     `json:"successor_id,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	CompletedAt    *time.Time `json:"completed_at,omitempty"`
+	Purpose                   string         `json:"purpose,omitempty"`
+	SubmittedCommandPreview   string         `json:"submitted_command_preview,omitempty"`
+	LatestAttemptStatusCounts map[string]int `json:"latest_attempt_status_counts"`
+	SessionID                 string         `json:"session_id"`
+	TeamID                    string         `json:"team_id,omitempty"`
+	TaskID                    string         `json:"task_id,omitempty"`
+	ProjectID                 string         `json:"project_id"`
+	Intent                    string         `json:"intent,omitempty"`
+	Goal                      string         `json:"goal,omitempty"`
+	State                     string         `json:"state"`
+	Verdict                   string         `json:"verdict"`
+	Currentness               string         `json:"currentness"`
+	CurrentnessObservedAt     *time.Time     `json:"currentness_observed_at,omitempty"`
+	PlanAuthority             string         `json:"plan_authority"`
+	Classification            string         `json:"classification,omitempty"`
+	CoverageGap               bool           `json:"coverage_gap"`
+	ChainLength               int            `json:"chain_length"`
+	PredecessorID             string         `json:"predecessor_id,omitempty"`
+	SuccessorID               string         `json:"successor_id,omitempty"`
+	CreatedAt                 time.Time      `json:"created_at"`
+	UpdatedAt                 time.Time      `json:"updated_at"`
+	CompletedAt               *time.Time     `json:"completed_at,omitempty"`
 }
 
 type ListVerificationSessionsResponse struct {
+	ReadGeneration string                       `json:"read_generation"`
 	Sessions       []VerificationSessionSummary `json:"sessions"`
 	NextPageCursor string                       `json:"next_page_cursor,omitempty"`
 	HasMore        bool                         `json:"has_more"`
@@ -462,9 +735,40 @@ func VerificationSessionRequestsSecrets(req CreateVerificationSessionRequest) bo
 func NormalizeCreateVerificationSessionRequest(req CreateVerificationSessionRequest) (CreateVerificationSessionRequest, error) {
 	req, err := NormalizeVerificationSessionIdentity(req)
 	if err == nil {
-		err = ValidateVerificationPlanToolchains(req.Plan)
+		err = ValidateNewVerificationSession(req)
 	}
 	return req, err
+}
+
+// ValidateNewVerificationSession applies current admission policy to a normalized
+// request. Exact receipts and retained retries use their stored admission decision.
+func ValidateNewVerificationSession(req CreateVerificationSessionRequest) error {
+	if err := ValidateVerificationPlanToolchains(req.Plan); err != nil {
+		return err
+	}
+	// Older callers can submit a literal without override provenance. Its
+	// requested credentials must still agree with its sealed execution node.
+	if req.Recipe.LiteralRunOptions == nil && req.Recipe.Command != "" && len(req.Plan.Nodes) == 1 && req.Recipe.Rerunnable {
+		if err := req.Plan.Nodes[0].validateLiteralSecretRequest(req.Recipe); err != nil {
+			return err
+		}
+	}
+	if req.Recipe.LiteralRunOptions != nil {
+		if req.Recipe.Purpose != ExecutionPurpose || req.Recipe.Check != "" || req.Recipe.Command == "" || len(req.Plan.Nodes) != 1 {
+			return errors.New("literal_run_options requires a single literal execution check")
+		}
+		node := req.Plan.Nodes[0]
+		if req.Recipe.LiteralRunOptions.IsStandalone() && (node.Run.Command != req.Recipe.Command || node.Run.CommandSource != nil) {
+			return errors.New("a standalone recipe must contain the exact unwrapped command")
+		}
+		if command, _ := node.SubmittedLiteralCommand(req.Recipe.Command); command == "" {
+			return errors.New("literal_run_options does not match the recorded command")
+		}
+		if _, err := node.LiteralRerunOptions(req.Recipe); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ValidateVerificationPlanToolchains applies current toolchain admission policy.
@@ -611,6 +915,10 @@ func NormalizeVerificationSessionIdentity(req CreateVerificationSessionRequest) 
 			return req, fmt.Errorf("recipe source_policy_digest: %w", err)
 		}
 	}
+	req.Recipe.LiteralRunOptions, err = req.Recipe.LiteralRunOptions.withCanonicalAllowlist()
+	if err != nil {
+		return req, err
+	}
 	recipeDigest, err := VerificationRecipeDigest(req.Recipe)
 	if err != nil {
 		return req, err
@@ -702,6 +1010,33 @@ func NormalizeVerificationSessionIdentity(req CreateVerificationSessionRequest) 
 	return req, nil
 }
 
+// ValidateRecordedVerificationRecipe checks the stored recipe before reusing its source or starting a successor.
+func ValidateRecordedVerificationRecipe(recipe VerificationRecipe, requireRerunnable bool) error {
+	if recipe.Purpose != "" && recipe.Purpose != ExecutionPurpose {
+		return fmt.Errorf("unsupported session recipe purpose %q", recipe.Purpose)
+	}
+	if recipe.SchemaVersion != VerificationRecipeSchemaVersion {
+		return fmt.Errorf("unsupported schema version %q", recipe.SchemaVersion)
+	}
+	if requireRerunnable && !recipe.Rerunnable {
+		return errors.New("recipe is marked non-rerunnable")
+	}
+	if recipe.Source == nil {
+		return errors.New("source packaging contract is missing")
+	}
+	if strings.TrimSpace(recipe.Digest) == "" {
+		return errors.New("recipe digest is missing")
+	}
+	digest, err := VerificationRecipeDigest(recipe)
+	if err != nil {
+		return err
+	}
+	if recipe.Digest != digest {
+		return errors.New("recipe digest does not match its contents")
+	}
+	return nil
+}
+
 func VerificationRecipeDigest(recipe VerificationRecipe) (string, error) {
 	recipe.Digest = ""
 	encoded, err := json.Marshal(recipe)
@@ -765,10 +1100,7 @@ func normalizeVerificationPlan(plan *VerificationPlan, projectID string) error {
 		if node.ID == "" || node.Name == "" || node.Kind == "" {
 			return fmt.Errorf("verification node id, name, and kind are required")
 		}
-		node.Phase = strings.TrimSpace(node.Phase)
-		if node.Phase == "" {
-			node.Phase = VerificationNodePhaseVerify
-		}
+		node.Phase = node.normalizedPhase()
 		switch node.Phase {
 		case VerificationNodePhaseWarm, VerificationNodePhaseVerify:
 		default:

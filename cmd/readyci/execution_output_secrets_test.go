@@ -88,7 +88,7 @@ func TestExecutionExplicitlyRequestsProjectSecrets(t *testing.T) {
 		t.Fatal("execution lost explicit secret request")
 	}
 
-	prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: request.Recipe}, server.URL)
+	prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: request.Recipe, Plan: request.Plan}, server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ affected:
 				t.Fatalf("incorrect secret selection: %+v", node)
 			}
 		}
-		prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: request.Recipe}, server.URL)
+		prepared, err := prepareExecutionRerun(preflightapi.VerificationSession{ProjectID: "review", Recipe: request.Recipe, Plan: request.Plan}, server.URL)
 		if err != nil {
 			t.Fatal(err)
 		}

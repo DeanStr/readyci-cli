@@ -15,6 +15,8 @@ import (
 // graph identity a planner assigns later, so that resolving a check produces the
 // same specification for the CLI and for service-side planning.
 type RunSpec struct {
+	// StandaloneCommand is a stored shell program from the runs API.
+	StandaloneCommand       bool `json:"-"`
 	EnvironmentRequirements []string
 	// Planner-owned cache identity includes preparation-only SDKs even when a
 	// run omits preparation. It is rendered into the command, never a run API field.

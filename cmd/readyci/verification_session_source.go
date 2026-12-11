@@ -87,7 +87,7 @@ func verificationSourceRecipe(options syncbundlebuild.BuildOptions) *preflightap
 }
 
 func verificationSourceBuildOptions(recipe preflightapi.VerificationRecipe) (syncbundlebuild.BuildOptions, error) {
-	if err := validateVerificationRecipe(recipe, false); err != nil {
+	if err := preflightapi.ValidateRecordedVerificationRecipe(recipe, false); err != nil {
 		return syncbundlebuild.BuildOptions{}, err
 	}
 	includeUntracked := recipe.Source.IncludeUntracked

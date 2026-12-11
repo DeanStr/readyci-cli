@@ -34,6 +34,7 @@ type checkResolveOptions struct {
 }
 
 type checkRunPlan struct {
+	LiteralRunOptions     *preflightapi.LiteralRunOptions
 	SourcePolicy          *syncbundle.SourcePolicyBinding
 	DependencyWarmTargets []string
 	SkipWarm              bool

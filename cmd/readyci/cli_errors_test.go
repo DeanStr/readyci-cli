@@ -362,6 +362,9 @@ func TestStructuredErrorDetectionIgnoresRunCommandArguments(t *testing.T) {
 }
 
 func TestInvocationCommandNeverTreatsFlagValuesAsSubcommands(t *testing.T) {
+	if got := invocationCommand([]string{"runs", "rerun", "--json"}); got != "runs rerun" {
+		t.Fatalf("incomplete rerun reports command %q", got)
+	}
 	if got := invocationCommand([]string{"verify", "--token", "secret-token", "--json"}); got != "verify" {
 		t.Fatalf("verification command = %q, want root only", got)
 	}

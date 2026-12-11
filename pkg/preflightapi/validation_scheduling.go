@@ -84,6 +84,24 @@ func ValidateRegion(region string) error {
 	return nil
 }
 
+// ResolveConcurrencyOverrides applies literal CLI flags to a checkout's concurrency settings.
+func ResolveConcurrencyOverrides(group string, limit int, groupOverride *string, limitOverride *int) (string, int, error) {
+	if groupOverride != nil {
+		group = strings.TrimSpace(*groupOverride)
+		limit = 0
+	}
+	if limitOverride != nil {
+		limit = *limitOverride
+		if limit == 0 && groupOverride == nil {
+			group = ""
+		}
+		if limit > 0 && group == "" {
+			group = "default"
+		}
+	}
+	return NormalizeConcurrency(group, limit)
+}
+
 func NormalizeConcurrency(group string, limit int) (string, int, error) {
 	group = strings.TrimSpace(group)
 	if group != "" {

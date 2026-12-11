@@ -5,11 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/DeanStr/readyci-cli/pkg/config"
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 	"github.com/DeanStr/readyci-cli/pkg/syncbundle"
+	"github.com/DeanStr/readyci-cli/pkg/verificationplan"
 )
 
 var version = "0.1.0-dev"
@@ -171,104 +173,160 @@ func runCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	if *flags.projectID == "" {
-		*flags.projectID = cfg.ProjectID
-	}
-	effectiveRegion := *flags.region
-	if effectiveRegion == "" {
-		effectiveRegion = cfg.Region
-	}
-	if err := preflightapi.ValidateRegion(effectiveRegion); err != nil {
-		return cliConfigError(err.Error(), err)
-	}
-	effectiveNetworkMode := *flags.networkMode
-	if effectiveNetworkMode == "" {
-		effectiveNetworkMode = cfg.Network.Mode
-	}
-	if effectiveNetworkMode == "" {
-		effectiveNetworkMode = preflightapi.DefaultNetworkMode
-	}
-	if err := validateNetworkMode(effectiveNetworkMode); err != nil {
-		return cliConfigError(err.Error(), err)
-	}
-	effectiveDocker := boolValue(cfg.Resources.Default.Docker)
-	if flagProvided(fs, "docker") {
-		effectiveDocker = *flags.docker
-	}
-	networkModeExplicit := flagProvided(fs, "network-mode") || *flags.networkMode != "" || cfg.Network.Mode != ""
-	effectiveNetworkMode, err = effectiveRunNetworkMode(effectiveNetworkMode, effectiveDocker, networkModeExplicit)
+	runtime, err := flags.runtimeOverrides(fs)
 	if err != nil {
 		return cliConfigError(err.Error(), err)
 	}
-	allowlist := splitCSV(*flags.networkAllowlist)
-	if effectiveNetworkMode == "allowlist" && len(allowlist) == 0 && len(cfg.Network.Allowlist) > 0 && !flagProvided(fs, "network-allowlist") {
-		allowlist = append([]string(nil), cfg.Network.Allowlist...)
-	}
-	if err := validateNetworkAllowlistUse(effectiveNetworkMode, allowlist); err != nil {
-		return cliConfigError(err.Error(), err)
-	}
-
-	command := commandFromArgs(fs.Args())
-	runnerSize := cfg.RunnerSize
-	if cfg.Resources.Default.Size != "" {
-		runnerSize = cfg.Resources.Default.Size
-	}
-	if *flags.runnerSizeOverride != "" {
-		runnerSize = *flags.runnerSizeOverride
-	}
-	if err := validateRunnerSize(runnerSize); err != nil {
-		return cliConfigError(err.Error(), err)
-	}
-	timeoutText := defaultString(cfg.Resources.Default.Timeout, cfg.Timeout)
-	if *flags.timeoutOverride != "" {
-		timeoutText = *flags.timeoutOverride
-	}
-	timeoutSeconds, err := parseTimeoutSeconds(cfg.TimeoutSeconds, timeoutText)
+	plan, err := resolveLiteralRunPlan(cfg, commandFromArgs(fs.Args()), checkResolveOptions{
+		APIURL: *flags.apiURL, ProjectID: *flags.projectID, Changes: *flags.changes, RequestSecrets: *flags.requestSecrets,
+		RetryCount: *flags.retryCount, RetryProvided: flagProvided(fs, "retry"),
+		KeepFailed: *flags.keepFailed, CachePaths: flags.cachePaths, Open: *flags.openRun, DashboardURL: *flags.dashboardURL,
+	}, runtime)
 	if err != nil {
-		return cliConfigError(err.Error(), err)
-	}
-	cachePathValues := append([]string(nil), cfg.Cache.Paths...)
-	cachePathValues = append(cachePathValues, []string(flags.cachePaths)...)
-	cacheKeyFiles := append([]string(nil), cfg.Cache.KeyFiles...)
-	cacheLaneSizeBytes, err := parseByteSize(cfg.Cache.Size)
-	if err != nil {
-		return cliConfigError(fmt.Sprintf("cache.size: %v", err), err)
-	}
-	cacheMode := projectCacheMode(cfg)
-	cacheLaneSizeBytes = cacheLaneSizeForMode(cacheMode, cacheLaneSizeBytes)
-	effectiveConcurrencyGroup, effectiveConcurrencyLimit, err := effectiveProjectConcurrency(cfg)
-	if err != nil {
-		return cliConfigError(err.Error(), err)
-	}
-	if flagProvided(fs, "concurrency-group") {
-		effectiveConcurrencyGroup = strings.TrimSpace(*flags.concurrencyGroup)
-		if !flagProvided(fs, "concurrency-limit") {
-			effectiveConcurrencyLimit = 0
-		}
-	}
-	if flagProvided(fs, "concurrency-limit") {
-		effectiveConcurrencyLimit = *flags.concurrencyLimit
-		if effectiveConcurrencyLimit == 0 && !flagProvided(fs, "concurrency-group") {
-			effectiveConcurrencyGroup = ""
-		}
-		if effectiveConcurrencyLimit > 0 && effectiveConcurrencyGroup == "" {
-			effectiveConcurrencyGroup = "default"
-		}
-	}
-	effectiveConcurrencyGroup, effectiveConcurrencyLimit, err = preflightapi.NormalizeConcurrency(effectiveConcurrencyGroup, effectiveConcurrencyLimit)
-	if err != nil {
-		return cliConfigError(err.Error(), err)
+		return err
 	}
 	token, err := effectiveAPIToken(*flags.apiURL, *flags.apiToken)
 	if err != nil {
 		return err
 	}
+	plan.Options.APIToken = token
+	plan.Options.Detach = *flags.detach
+	return executeSessionPlans([]checkRunPlan{plan}, nil, token, *flags.jsonOutput)
+}
+
+// runtimeOverrides captures a caller's overrides before applying checkout defaults.
+// A flag with an empty value clears its environment default and must survive replay.
+func (f runCommandFlags) runtimeOverrides(fs *flag.FlagSet) (preflightapi.LiteralRuntimeOptions, error) {
+	optionalString := func(name, value string) *string {
+		if flagProvided(fs, name) || value != "" {
+			return &value
+		}
+		return nil
+	}
+	runtime := preflightapi.LiteralRuntimeOptions{
+		Region:      optionalString("region", strings.TrimSpace(*f.region)),
+		RunnerSize:  optionalString("runner-size", strings.TrimSpace(*f.runnerSizeOverride)),
+		NetworkMode: optionalString("network-mode", *f.networkMode),
+	}
+	if timeout := optionalString("timeout", strings.TrimSpace(*f.timeoutOverride)); timeout != nil {
+		seconds, err := parseTimeoutSeconds(0, *timeout)
+		if err != nil {
+			return runtime, err
+		}
+		runtime.TimeoutSeconds = &seconds
+	}
+	if list := splitCSV(*f.networkAllowlist); flagProvided(fs, "network-allowlist") || len(list) > 0 {
+		explicit := append([]string{}, list...)
+		runtime.NetworkAllowlist = &explicit
+	}
+	if flagProvided(fs, "docker") {
+		runtime.Docker = f.docker
+	}
+	if flagProvided(fs, "concurrency-group") {
+		runtime.ConcurrencyGroup = f.concurrencyGroup
+	}
+	if flagProvided(fs, "concurrency-limit") {
+		runtime.ConcurrencyLimit = f.concurrencyLimit
+	}
+	return runtime, nil
+}
+
+// Both a new literal run and a rerun resolve the current project defaults
+// without consulting any named check or requesting dependency preparation.
+func resolveLiteralRunPlan(cfg config.ProjectConfig, command string, opts checkResolveOptions, runtime preflightapi.LiteralRuntimeOptions) (checkRunPlan, error) {
+	// A direct runs API call did not inherit checkout execution settings. Only
+	// source selection belongs to the current checkout when replaying it.
+	if standalone := runtime.Standalone; standalone != nil {
+		cfg = config.ProjectConfig{
+			ProjectID: cfg.ProjectID, Sync: cfg.Sync, Image: standalone.Image, CacheMode: standalone.CacheMode,
+			Artifacts: config.ArtifactConfig{Paths: standalone.ArtifactPaths},
+			Cache:     config.CacheConfig{Size: strconv.FormatInt(standalone.CacheLaneSizeBytes, 10)},
+		}
+	}
+	effectiveRegion := cfg.Region
+	if runtime.Region != nil && *runtime.Region != "" {
+		effectiveRegion = *runtime.Region
+	}
+	if err := preflightapi.ValidateRegion(effectiveRegion); err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
+	effectiveNetworkMode := cfg.Network.Mode
+	if runtime.NetworkMode != nil && *runtime.NetworkMode != "" {
+		effectiveNetworkMode = *runtime.NetworkMode
+	}
+	if effectiveNetworkMode == "" {
+		effectiveNetworkMode = preflightapi.DefaultNetworkMode
+	}
+	if err := validateNetworkMode(effectiveNetworkMode); err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
+	effectiveDocker := boolValue(cfg.Resources.Default.Docker)
+	if runtime.Docker != nil {
+		effectiveDocker = *runtime.Docker
+	}
+	networkModeExplicit := runtime.NetworkMode != nil || cfg.Network.Mode != ""
+	effectiveNetworkMode, err := effectiveRunNetworkMode(effectiveNetworkMode, effectiveDocker, networkModeExplicit)
+	if err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
+	var allowlist []string
+	if runtime.NetworkAllowlist != nil {
+		allowlist = *runtime.NetworkAllowlist
+	} else if effectiveNetworkMode == "allowlist" {
+		allowlist = append([]string(nil), cfg.Network.Allowlist...)
+	}
+	allowlist, err = verificationplan.NormalizeRunNetworkAllowlist(effectiveNetworkMode, allowlist)
+	if err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
+
+	if runtime.NetworkAllowlist != nil {
+		runtime.NetworkAllowlist = &allowlist
+	}
+
+	runnerSize := cfg.RunnerSize
+	if cfg.Resources.Default.Size != "" {
+		runnerSize = cfg.Resources.Default.Size
+	}
+	if runtime.RunnerSize != nil && *runtime.RunnerSize != "" {
+		runnerSize = *runtime.RunnerSize
+	}
+	if err := validateRunnerSize(runnerSize); err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
+	timeoutText := defaultString(cfg.Resources.Default.Timeout, cfg.Timeout)
+	if runtime.TimeoutSeconds != nil && *runtime.TimeoutSeconds != 0 {
+		timeoutText = strconv.Itoa(*runtime.TimeoutSeconds)
+	}
+	timeoutSeconds, err := parseTimeoutSeconds(cfg.TimeoutSeconds, timeoutText)
+	if err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
+	cachePathValues := append([]string(nil), cfg.Cache.Paths...)
+	cachePathValues = append(cachePathValues, opts.CachePaths...)
+	cacheKeyFiles := append([]string(nil), cfg.Cache.KeyFiles...)
+	cacheLaneSizeBytes, err := parseByteSize(cfg.Cache.Size)
+	if err != nil {
+		return checkRunPlan{}, cliConfigError(fmt.Sprintf("cache.size: %v", err), err)
+	}
+	cacheMode, err := normalizeCacheMode(projectCacheMode(cfg))
+	if err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
+	cacheLaneSizeBytes = cacheLaneSizeForMode(cacheMode, cacheLaneSizeBytes)
+	effectiveConcurrencyGroup, effectiveConcurrencyLimit, err := effectiveProjectConcurrency(cfg)
+	if err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
+	effectiveConcurrencyGroup, effectiveConcurrencyLimit, err = preflightapi.ResolveConcurrencyOverrides(effectiveConcurrencyGroup, effectiveConcurrencyLimit, runtime.ConcurrencyGroup, runtime.ConcurrencyLimit)
+	if err != nil {
+		return checkRunPlan{}, cliConfigError(err.Error(), err)
+	}
 	options := remoteRunOptions{
 		EnvironmentRequirements: preflightapi.CloneEnvironmentRequirements(cfg.EnvironmentRequirements),
-		APIURL:                  *flags.apiURL,
-		APIToken:                token,
-		SecretsRequested:        boolPtr(*flags.requestSecrets),
-		ProjectID:               *flags.projectID,
+		APIURL:                  opts.APIURL,
+		SecretsRequested:        boolPtr(opts.RequestSecrets),
+		ProjectID:               defaultString(opts.ProjectID, cfg.ProjectID),
 		Region:                  effectiveRegion,
 		Command:                 command,
 		Image:                   cfg.Image,
@@ -282,15 +340,17 @@ func runCommand(args []string) error {
 		NetworkMode:             effectiveNetworkMode,
 		NetworkAllowlist:        allowlist,
 		Docker:                  effectiveDocker,
-		ChangeMode:              *flags.changes,
+		ChangeMode:              opts.Changes,
 		SyncExclude:             append([]string(nil), cfg.Sync.Exclude...), SyncReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), cfg.Sync.ReviewedFixtures...),
 		IncludeUntracked: cfg.Sync.IncludeUntracked,
 		CachePaths:       cachePathValues,
 		CacheKeyFiles:    cacheKeyFiles,
-		KeepFailed:       *flags.keepFailed,
-		Open:             *flags.openRun,
-		DashboardURL:     *flags.dashboardURL,
-		Detach:           *flags.detach,
+		KeepFailed:       opts.KeepFailed,
+		Open:             opts.Open,
+		DashboardURL:     opts.DashboardURL,
 	}
-	return executeSessionPlans([]checkRunPlan{{Name: "command", Options: options, Retries: literalCommandRetries(*flags.retryCount, flagProvided(fs, "retry")), RetryProvided: flagProvided(fs, "retry")}}, nil, token, *flags.jsonOutput)
+	return checkRunPlan{
+		Name: "command", Options: options, Retries: literalCommandRetries(opts.RetryCount, opts.RetryProvided), RetryProvided: opts.RetryProvided,
+		LiteralRunOptions: &preflightapi.LiteralRunOptions{CachePaths: opts.CachePaths, KeepFailed: opts.KeepFailed, Runtime: &runtime},
+	}, nil
 }

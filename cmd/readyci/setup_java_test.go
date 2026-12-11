@@ -173,6 +173,38 @@ func TestSetupImportsAMavenVerifyJob(t *testing.T) {
 	}
 }
 
+func TestSetupInfersOracleJavadocAccessForSelectedMavenBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name, command, host string
+		wantOracle          bool
+	}{
+		{"verify", "mvn -X verify -B --file project/pom.xml", "docs.oracle.com", true},
+		{"unit tests", "mvn -B test -f project/pom.xml", "docs.oracle.com", false},
+		{"other host", "mvn -B verify --file=project/pom.xml", "example.com", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			writeFileForRepoMapTest(t, filepath.Join(repo, "project", "pom.xml"), `<project><build><plugins><plugin>
+  <groupId>org.apache.maven.plugins</groupId><artifactId>maven-javadoc-plugin</artifactId>
+  <configuration><links><link>https://`+tc.host+`/en/java/javase/25/docs/api</link></links></configuration>
+  <executions><execution><goals><goal>jar</goal></goals></execution></executions>
+</plugin></plugins></build></project>`)
+			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/build.yml"), "on: [push, pull_request]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v5\n        with:\n          distribution: temurin\n          java-version: '21'\n      - run: "+tc.command+"\n")
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.ParseProjectConfig([]byte(template), "maven javadoc")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !containsString(cfg.Network.Allowlist, "repo.maven.apache.org") || containsString(cfg.Network.Allowlist, "docs.oracle.com") != tc.wantOracle || containsString(cfg.Network.Allowlist, "example.com") {
+				t.Fatalf("unexpected Maven dependencies: %v", cfg.Network.Allowlist)
+			}
+		})
+	}
+}
+
 func TestWorkflowImportExcludesRemoteJavaPublication(t *testing.T) {
 	for command, operational := range map[string]bool{
 		"mvn -B deploy":                       true,

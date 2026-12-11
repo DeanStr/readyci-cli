@@ -65,8 +65,8 @@ type CreateRunRequest struct {
 
 // RunCommandSource is a check's own command and the settings a planner
 // renders around it: cache paths, environment, prepare, post and always
-// phases, and failed-workspace retention. Planners send it with a run that
-// requests secrets and whose command needed such a wrapper. The control plane
+// phases, and failed-workspace retention. Wrapped literal commands carry it
+// for run detail and wrapped secret checks carry it for approval. The control plane
 // renders it again, requires the result to equal the run's command, and hashes
 // this source for secret approval, so an approval covers the check as
 // configured and survives changes to the generated wrapper text.
@@ -154,13 +154,19 @@ type CompleteUploadRequest struct {
 }
 
 type RunSummary struct {
-	RunID            string `json:"run_id"`
-	RunGroupID       string `json:"run_group_id,omitempty"`
-	RunGroupKind     string `json:"run_group_kind,omitempty"`
-	TeamID           string `json:"team_id,omitempty"`
-	ProjectID        string `json:"project_id"`
-	Region           string `json:"region"`
-	Command          string `json:"command"`
+	RunID          string `json:"run_id"`
+	RunGroupID     string `json:"run_group_id,omitempty"`
+	RunGroupKind   string `json:"run_group_kind,omitempty"`
+	LogicalChildID string `json:"logical_child_id,omitempty"`
+	Attempt        int    `json:"attempt,omitempty"`
+	TeamID         string `json:"team_id,omitempty"`
+	ProjectID      string `json:"project_id"`
+	Region         string `json:"region"`
+	Command        string `json:"command"`
+	// Long list entries expose display text and the full command's SHA-256.
+	// Command remains empty there. Run detail carries the complete command.
+	CommandPreview   string `json:"command_preview,omitempty"`
+	CommandDigest    string `json:"command_digest,omitempty"`
 	CommandAlias     string `json:"command_alias,omitempty"`
 	MatrixVariant    string `json:"matrix_variant,omitempty"`
 	ConcurrencyGroup string `json:"concurrency_group,omitempty"`
@@ -193,13 +199,89 @@ type RunSummary struct {
 	EventCount        int    `json:"event_count"`
 }
 
+// LiteralRunOptions records explicit CLI flags before checkout defaults are merged.
+type LiteralRunOptions struct {
+	Runtime    *LiteralRuntimeOptions `json:"runtime,omitempty"`
+	CachePaths []string               `json:"cache_paths,omitempty"`
+	KeepFailed bool                   `json:"keep_failed,omitempty"`
+}
+
+func (options *LiteralRunOptions) IsStandalone() bool {
+	return options != nil && options.Runtime != nil && options.Runtime.Standalone != nil
+}
+
+// LiteralRuntimeOptions records overrides separately from the checkout defaults
+// used to build the node. Pointers distinguish an explicit false, empty or zero.
+type LiteralRuntimeOptions struct {
+	Standalone       *StandaloneRunOptions `json:"standalone,omitempty"`
+	Docker           *bool                 `json:"docker,omitempty"`
+	Region           *string               `json:"region,omitempty"`
+	RunnerSize       *string               `json:"runner_size,omitempty"`
+	TimeoutSeconds   *int                  `json:"timeout_seconds,omitempty"`
+	NetworkMode      *string               `json:"network_mode,omitempty"`
+	NetworkAllowlist *[]string             `json:"network_allowlist,omitempty"`
+	ConcurrencyGroup *string               `json:"concurrency_group,omitempty"`
+	ConcurrencyLimit *int                  `json:"concurrency_limit,omitempty"`
+}
+
+// StandaloneRunOptions supplies execution settings for a run created directly
+// through the runs API. Its command has no checkout defaults or CLI wrapper.
+type StandaloneRunOptions struct {
+	Image              string   `json:"image"`
+	CacheMode          string   `json:"cache_mode"`
+	CacheLaneSizeBytes int64    `json:"cache_lane_size_bytes"`
+	ArtifactPaths      []string `json:"artifact_paths"`
+}
+
+// StandaloneRuntimeOptions records every effective setting of a direct API run.
+func (spec RunSpec) StandaloneRuntimeOptions() *LiteralRuntimeOptions {
+	hosts := append([]string{}, spec.NetworkAllowlist...)
+	return &LiteralRuntimeOptions{
+		Standalone: &StandaloneRunOptions{Image: spec.Image, CacheMode: spec.CacheMode, CacheLaneSizeBytes: spec.CacheLaneSizeBytes, ArtifactPaths: append([]string{}, spec.ArtifactPaths...)},
+		Docker:     &spec.Docker, Region: &spec.Region, RunnerSize: &spec.RunnerSize, TimeoutSeconds: &spec.TimeoutSeconds,
+		NetworkMode: &spec.NetworkMode, NetworkAllowlist: &hosts, ConcurrencyGroup: &spec.ConcurrencyGroup, ConcurrencyLimit: &spec.ConcurrencyLimit,
+	}
+}
+
+// LiteralRerunOptions combines recorded wrapper flags with the source and retry
+// options a fresh readyci run must pass. The default source mode is working.
+type LiteralRerunOptions struct {
+	LiteralRunOptions
+	ChangeMode string `json:"change_mode,omitempty"`
+	RetryCount *int   `json:"retry_count,omitempty"`
+}
+
+// ConfiguredCheckRerunOptions preserves the session's selection and scheduling
+// choices while the named check itself is resolved in the current checkout.
+type ConfiguredCheckRerunOptions struct {
+	ChangeMode string `json:"change_mode,omitempty"`
+	RetryCount *int   `json:"retry_count,omitempty"`
+	SkipWarm   bool   `json:"skip_warm"`
+}
+
+// RunRerunSource names the server-confirmed input for a new checkout execution.
+type RunRerunSource string
+
+const (
+	RunRerunConfiguredCheck  RunRerunSource = "configured_check"
+	RunRerunSubmittedCommand RunRerunSource = "submitted_command"
+	RunRerunSpecCommand      RunRerunSource = "spec_command"
+)
+
 type RunDetail struct {
-	Summary       RunSummary                 `json:"summary"`
-	Spec          RunSpec                    `json:"spec"`
-	SecretPolicy  *RunSecretPolicyEvaluation `json:"secret_policy,omitempty"`
-	PolicyReasons []string                   `json:"policy_reasons,omitempty"`
-	TestResults   *RunTestResults            `json:"test_results,omitempty"`
-	Timings       *RunTimings                `json:"timings,omitempty"`
+	RerunSource RunRerunSource `json:"rerun_source,omitempty"`
+	// ConfiguredCheck and SubmittedCommand identify the input recorded for a
+	// session attempt. A standalone run's display alias is not a check name.
+	ConfiguredCheck        string                       `json:"configured_check,omitempty"`
+	SubmittedCommand       string                       `json:"submitted_command,omitempty"`
+	ConfiguredCheckOptions *ConfiguredCheckRerunOptions `json:"configured_check_options,omitempty"`
+	LiteralRunOptions      *LiteralRerunOptions         `json:"literal_run_options,omitempty"`
+	Summary                RunSummary                   `json:"summary"`
+	Spec                   RunSpec                      `json:"spec"`
+	SecretPolicy           *RunSecretPolicyEvaluation   `json:"secret_policy,omitempty"`
+	PolicyReasons          []string                     `json:"policy_reasons,omitempty"`
+	TestResults            *RunTestResults              `json:"test_results,omitempty"`
+	Timings                *RunTimings                  `json:"timings,omitempty"`
 }
 
 type RunSecretPolicyEvaluation struct {
@@ -283,6 +365,7 @@ type RunDetailsResponse struct {
 }
 
 type ListRunsResponse struct {
+	ReadGeneration string       `json:"read_generation"`
 	Runs           []RunSummary `json:"runs"`
 	NextCursor     int64        `json:"next_cursor,omitempty"`
 	NextPageCursor string       `json:"next_page_cursor,omitempty"`

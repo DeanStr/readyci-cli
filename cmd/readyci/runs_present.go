@@ -27,7 +27,11 @@ func printRunSummary(summary preflightapi.RunSummary) {
 	printRunClassification(summary)
 	fmt.Printf("created_at: %s\n", summary.CreatedAt.Format(time.RFC3339))
 	fmt.Printf("events: %d\n", summary.EventCount)
-	fmt.Printf("command: %s\n", summary.Command)
+	if summary.CommandPreview != "" {
+		fmt.Printf("command_preview: %s\n", summary.CommandPreview)
+	} else {
+		fmt.Printf("command: %s\n", summary.Command)
+	}
 }
 
 func printRunDetail(detail preflightapi.RunDetail) {

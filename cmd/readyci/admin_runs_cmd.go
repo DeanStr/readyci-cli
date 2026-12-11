@@ -41,7 +41,7 @@ func adminRunsCommand(args []string) error {
 	fmt.Printf("%-20s %-16s %-11s %-12s %-7s %s\n", "RUN ID", "PROJECT", "STATUS", "WORKER", "EVENTS", "COMMAND")
 	for _, run := range resp.Runs {
 		fmt.Printf("%-20s %-16s %-11s %-12s %-7d %s\n",
-			run.RunID, truncate(run.ProjectID, 16), run.Status, truncate(run.WorkerID, 12), run.EventCount, truncate(oneLine(run.Command), 80))
+			run.RunID, truncate(run.ProjectID, 16), run.Status, truncate(run.WorkerID, 12), run.EventCount, truncate(oneLine(defaultString(run.Command, run.CommandPreview)), 80))
 	}
 	return nil
 }

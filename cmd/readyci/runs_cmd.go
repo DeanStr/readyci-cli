@@ -13,9 +13,11 @@ import (
 func runsCommand(args []string) error {
 	if len(args) == 0 {
 		printUsage()
-		return cliConfigError("usage: readyci runs <latest|status|explain|logs|artifacts|cancel>", nil)
+		return cliConfigError("usage: readyci runs <latest|status|explain|logs|artifacts|cancel|rerun>", nil)
 	}
 	switch args[0] {
+	case "rerun":
+		return runsRerunCommand(args[1:])
 	case "latest":
 		return runsLatestCommand(args[1:])
 	case "status":

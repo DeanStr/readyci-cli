@@ -53,10 +53,16 @@ func successfulExecutionTestHandler(t *testing.T, childHandler http.Handler, acc
 		}
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/verification-sessions":
-			var request preflightapi.CreateVerificationSessionRequest
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			var payload preflightapi.CreateVerificationSessionPayload
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				t.Error(err)
 				http.Error(w, "bad request", 400)
+				return
+			}
+			request, err := payload.Request()
+			if err != nil {
+				t.Error(err)
+				http.Error(w, err.Error(), 400)
 				return
 			}
 			if request.Recipe.Purpose != preflightapi.ExecutionPurpose {
@@ -168,7 +174,7 @@ func TestSetupRejectsInvalidRunFlagsBeforeWriting(t *testing.T) {
 }
 
 func TestDetectedSetupUsesExplicitPublicEgress(t *testing.T) {
-	cfg, err := config.ParseProjectConfig([]byte(renderDetectedProjectTemplate("project", "", "remote-ci", []detectedCheck{{Name: "go", Command: "go test ./..."}}, nil, nil, nil)), "generated")
+	cfg, err := config.ParseProjectConfig([]byte(renderDetectedProjectTemplate(t.TempDir(), "project", "", "remote-ci", []detectedCheck{{Name: "go", Command: "go test ./..."}}, nil, nil, nil)), "generated")
 	if err != nil {
 		t.Fatal(err)
 	}

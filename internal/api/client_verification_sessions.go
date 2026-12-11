@@ -9,7 +9,7 @@ import (
 )
 
 func (c *Client) CreateVerificationSession(ctx context.Context, req preflightapi.CreateVerificationSessionRequest) (preflightapi.CreateVerificationSessionResponse, error) {
-	return postJSONResponse[preflightapi.CreateVerificationSessionResponse](ctx, c, "/v1/verification-sessions", req)
+	return postJSONResponse[preflightapi.CreateVerificationSessionResponse](ctx, c, "/v1/verification-sessions", req.Payload())
 }
 
 func (c *Client) PrepareVerificationSessionSourceUpload(

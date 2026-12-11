@@ -209,7 +209,7 @@ func printVerificationRecovery(session preflightapi.VerificationSession, apiURL 
 func printFreshVerificationCommand(session preflightapi.VerificationSession, apiURL string, affected bool) {
 	// Apply the same recipe validation as sessions rerun before copying its
 	// scope, retry, or secret settings into a recovery command.
-	if err := validateVerificationRerunRecipe(session.Recipe); err != nil {
+	if err := session.ValidateCheckoutRerun(); err != nil {
 		fmt.Printf("recovery_unavailable: Session recipe cannot be replayed: %s\n", sanitizeRunLogsSummaryText(err.Error()))
 		fmt.Println("next: Start a new verification with explicitly reviewed settings from the intended workspace.")
 		return
