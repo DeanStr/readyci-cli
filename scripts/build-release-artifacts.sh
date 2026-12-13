@@ -163,10 +163,16 @@ for target in "${targets[@]}"; do
 
   (
     cd "$cli_root"
-    GOWORK=off GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 GOTOOLCHAIN=go1.25.13+auto \
+    GOWORK=off GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 GOTOOLCHAIN=go1.26.12+auto \
       go build -trimpath -ldflags "-s -w -X main.version=$version" \
       -o "$package_dir/$binary_name" ./cmd/readyci
   )
+  # Verify the linked standard library before packaging each target.
+  build_info="$(go version -m "$package_dir/$binary_name")"
+  [[ "${build_info%%$'\n'*}" == *": go1.26.12" ]] || {
+    echo "unexpected Go toolchain for $target" >&2
+    exit 1
+  }
   cp "$cli_root/README.md" "$package_dir/README.md"
   cp "$cli_root/docs/install.md" "$package_dir/INSTALL.md"
   cp "$cli_root/LICENSE" "$package_dir/LICENSE"

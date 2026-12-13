@@ -15,5 +15,5 @@ if grep -Eq '^[[:space:]]*(replace|exclude)[[:space:]]' "$work_dir/cli/go.mod"; 
   exit 1
 fi
 
-GOWORK=off GOTOOLCHAIN=go1.25.13+auto go -C "$work_dir/cli" list ./... >/dev/null
-GOWORK=off GOTOOLCHAIN=go1.25.13+auto go -C "$work_dir/cli" test ./...
+GOWORK=off GOTOOLCHAIN=go1.26.12+auto go -C "$work_dir/cli" list ./... >/dev/null
+GOWORK=off GOTOOLCHAIN=go1.26.12+auto go -C "$work_dir/cli" test ./...
