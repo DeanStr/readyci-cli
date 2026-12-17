@@ -23,7 +23,7 @@ func TestWorkflowRuntimeEnvironmentCannotOmitTests(t *testing.T) {
 	if len(candidates) != 1 || len(candidates[0].RunSteps) != 2 || !strings.Contains(candidates[0].Command, "pytest tests/integration") {
 		t.Fatalf("runtime-dependent condition removed upstream test scope: %+v", candidates)
 	}
-	if selected := automaticSetupSelection(candidates).Imported; selected != nil {
+	if selected, err := selectSetupImport(candidates[0].ID, candidates); err == nil {
 		t.Fatalf("runtime-dependent job became an automatic import: %+v", selected)
 	}
 }

@@ -5,96 +5,139 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
-	"mvdan.cc/sh/v3/syntax"
 )
 
-func detectedNodeScript(cwd string) (string, bool) {
+func detectedNodeScript(cwd string) (string, error) {
 	pkg, ok := readNodePackage(cwd)
 	if !ok {
-		return "", false
-	}
-	// An existing test entrypoint has stronger scope evidence than a generic
-	// check/build script, which commonly only typechecks or compiles a project.
-	for _, name := range []string{"test", "test:ci", "test:unit"} {
-		command := strings.TrimSpace(pkg.Scripts[name])
-		if command != "" && !nodeScriptIsPlaceholder(command) {
-			return name, true
+		if _, err := os.Lstat(filepath.Join(cwd, "package.json")); os.IsNotExist(err) {
+			return "", nil
 		}
+		return "", cliConfigError("configuration required: cannot inspect root package.json. Specify the test command in .readyci.yml", nil)
 	}
-	if setupCommandRunsTests(pkg.Scripts["check"]) {
-		return "check", true
+	// Never replace an ambiguous test suite with a narrower script.
+	for _, name := range []string{"test", "test:ci", "test:unit", "check"} {
+		body := strings.TrimSpace(pkg.Scripts[name])
+		if body == "" || body == `echo "Error: no test specified" && exit 1` || body == `echo 'Error: no test specified' && exit 1` {
+			if pkg.Scripts["pre"+name] == "" && pkg.Scripts["post"+name] == "" {
+				continue
+			}
+		} else if conventionalNodeTest(body, pkg.Scripts) {
+			return name, nil
+		}
+		return "", cliConfigError("configuration required: cannot determine test scope for package.json scripts."+name+". Specify the test command in .readyci.yml", nil)
 	}
-	return "", false
+	return "", nil
 }
 
-// Reject scripts that only print a message or return a fixed status, regardless
-// of their wording. Keep opaque custom harnesses and dynamic commands: their
-// test scope cannot be established by looking for a known runner name alone.
-func nodeScriptIsPlaceholder(command string) bool {
-	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
-	if err != nil {
-		return false
-	}
-	placeholder := true
-	syntax.Walk(file, func(node syntax.Node) bool {
-		switch node.(type) {
-		case *syntax.TestClause, *syntax.ArithmCmd:
-			// Shell assertions may themselves be the test suite.
-			placeholder = false
-			return false
-		}
-		call, ok := node.(*syntax.CallExpr)
-		if !ok {
-			return placeholder
-		}
-		args := executableShellArgs(shellWordsFromSyntax(call.Args))
-		for _, arg := range args {
-			if arg.Dynamic {
-				placeholder = false
+// Match complete literal commands. Delegation, shell control flow and runner
+// options outside this small set require an explicit choice of test scope.
+const nodeTestPaths = `( [a-zA-Z0-9_./][a-zA-Z0-9_./-]*)*$`
+
+var nodeTestCommands = []*regexp.Regexp{
+	regexp.MustCompile(`^(node --test|bun test|ava|playwright test)` + nodeTestPaths),
+	regexp.MustCompile(`^vitest( run| --run)?( --coverage)?$`),
+	regexp.MustCompile(`^jest( --ci| --runInBand| --coverage)*` + nodeTestPaths),
+	regexp.MustCompile(`^mocha( --check-leaks| --(require|reporter) [a-zA-Z0-9_./][a-zA-Z0-9_./-]*)*` + nodeTestPaths),
+}
+
+func conventionalNodeTest(body string, scripts map[string]string) bool {
+	commands := strings.Split(body, "&&")
+	for _, prefix := range commands[:len(commands)-1] {
+		switch cmd := strings.TrimSpace(prefix); cmd {
+		case "pnpm lint", "pnpm typecheck", "pnpm test:types":
+			if scripts[strings.TrimPrefix(cmd, "pnpm ")] == "" {
 				return false
 			}
+		default:
+			return false
 		}
-		if len(args) == 0 {
+	}
+	test := strings.TrimSpace(commands[len(commands)-1])
+	if strings.HasPrefix(test, "pnpm vitest ") {
+		if _, shadowed := scripts["vitest"]; shadowed {
+			return false
+		}
+		test = strings.TrimPrefix(test, "pnpm ")
+	}
+	for _, pattern := range nodeTestCommands {
+		if pattern.MatchString(test) {
 			return true
 		}
-		switch args[0].Text {
-		case "echo", "printf", ":", "true", "false", "exit", "cd":
-		default:
-			placeholder = false
-		}
-		return placeholder
-	})
-	return placeholder
+	}
+	return false
 }
 
 func nodeCheckCommand(cwd, scriptName string) string {
-	pkg, ok := nodePackageForDir(cwd, cwd)
-	if !ok {
-		manager, lockfileRel, lockfileDir := nearestNodeLockfile(cwd, cwd, "")
-		pkg = detectedNodePackage{
-			Dir:            cwd,
-			ScriptName:     scriptName,
-			Manager:        manager,
-			LockfileRel:    lockfileRel,
-			LockfileDir:    lockfileDir,
-			LockfileDirRel: relPath(cwd, lockfileDir),
-		}
-		return nodePackageCheckCommand(pkg)
+	manager, install := rootNodeInstall(cwd)
+	if manager == "pnpm" {
+		return install + " && pnpm " + shellQuoteArg(scriptName)
 	}
-	pkg.ScriptName = scriptName
-	return nodePackageCheckCommand(pkg)
+	return install + " && " + manager + " run " + shellQuoteArg(scriptName)
 }
 
 type nodePackageJSON struct {
-	Scripts         map[string]string `json:"scripts"`
-	PackageManager  string            `json:"packageManager"`
+	Scripts map[string]string `json:"scripts"`
+	nodePackageManagers
 	Workspaces      workspacePatterns `json:"workspaces"`
 	Dependencies    map[string]string `json:"dependencies"`
 	DevDependencies map[string]string `json:"devDependencies"`
+}
+
+type nodePackageManagers struct {
+	PackageManager string `json:"packageManager"`
+	DevEngines     struct {
+		PackageManager json.RawMessage `json:"packageManager"`
+	} `json:"devEngines"`
+}
+
+func (pkg nodePackageManagers) hasManager() bool {
+	return strings.TrimSpace(pkg.PackageManager) != "" || len(pkg.DevEngines.PackageManager) != 0
+}
+
+type nodeDevelopmentManager struct{ Name, Version, OnFail string }
+
+func (m nodeDevelopmentManager) advisory() bool { return m.OnFail == "warn" || m.OnFail == "ignore" }
+
+// Entries in an array are alternatives. A shared name can still select
+// the installer even when the version requires a decision.
+func (pkg nodePackageManagers) developmentManager() (nodeDevelopmentManager, string) {
+	data := pkg.DevEngines.PackageManager
+	if len(data) == 0 {
+		return nodeDevelopmentManager{}, ""
+	}
+	if data[0] != '[' {
+		data = append(append([]byte{'['}, data...), ']')
+	}
+	var choices []nodeDevelopmentManager
+	const invalid = "invalid development package manager"
+	const ambiguous = "development package manager alternatives require explicit selection"
+	if json.Unmarshal(data, &choices) != nil || len(choices) == 0 {
+		return nodeDevelopmentManager{}, invalid
+	}
+	manager := choices[0]
+	problem := ""
+	for _, choice := range choices {
+		if choice.Name == "" || strings.Contains(choice.Name, "@") {
+			return nodeDevelopmentManager{}, invalid
+		}
+		if choice.Name != manager.Name {
+			return nodeDevelopmentManager{}, ambiguous
+		}
+		if !choice.advisory() {
+			manager.OnFail = ""
+		}
+		if choice.Version != manager.Version {
+			manager.Version = ""
+			problem = ambiguous
+		}
+	}
+	return manager, problem
 }
 
 type workspacePatterns []string
@@ -122,10 +165,8 @@ type detectedNodePackage struct {
 	PackageManager string
 	Manager        string
 	LockfileRel    string
-	LockfileDir    string
-	LockfileDirRel string
+	manifest       nodePackageJSON
 	HasPlaywright  bool
-	HasNext        bool
 }
 
 func detectNodePackages(cwd string) []detectedNodePackage {
@@ -173,7 +214,7 @@ func nodePackageForDir(cwd, dir string) (detectedNodePackage, bool) {
 	if pkg.PackageManager == "" {
 		pkg.PackageManager = nearestPackageManager(cwd, dir)
 	}
-	manager, lockfileRel, lockfileDir := nearestNodeLockfile(cwd, dir, pkg.PackageManager)
+	manager, lockfileRel := nearestNodeLockfile(cwd, dir, pkg.PackageManager)
 	if manager == "" {
 		manager = packageManagerName(pkg.PackageManager)
 	}
@@ -184,16 +225,14 @@ func nodePackageForDir(cwd, dir string) (detectedNodePackage, bool) {
 		PackageManager: strings.TrimSpace(pkg.PackageManager),
 		Manager:        manager,
 		LockfileRel:    lockfileRel,
-		LockfileDir:    lockfileDir,
-		LockfileDirRel: relPath(cwd, lockfileDir),
+		manifest:       pkg,
 		HasPlaywright:  hasAnyFile(dir, "playwright.config.ts", "playwright.config.js", "playwright.config.mjs", "playwright.config.cjs", "playwright.config.mts", "playwright.config.cts"),
-		HasNext:        packageUses(pkg, "next"),
 	}, true
 }
 
 func readNodePackage(dir string) (nodePackageJSON, bool) {
-	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
-	if err != nil {
+	data, ok := setupReadRepositoryFile(dir, "package.json")
+	if !ok {
 		return nodePackageJSON{}, false
 	}
 	var pkg nodePackageJSON
@@ -204,7 +243,7 @@ func readNodePackage(dir string) (nodePackageJSON, bool) {
 }
 
 func preferredNodeScript(scripts map[string]string) (string, bool) {
-	for _, name := range []string{"check", "test", "build"} {
+	for _, name := range []string{"check", "test", "test:ci", "test:unit", "build"} {
 		if strings.TrimSpace(scripts[name]) != "" {
 			return name, true
 		}
@@ -212,18 +251,18 @@ func preferredNodeScript(scripts map[string]string) (string, bool) {
 	return "", false
 }
 
-func nearestNodeLockfile(cwd, dir, packageManager string) (string, string, string) {
+func nearestNodeLockfile(cwd, dir, packageManager string) (string, string) {
 	preferred := packageManagerName(packageManager)
 	if manager, lockRel, ok := nodeLockfileInDir(cwd, dir, preferred); ok {
-		return manager, lockRel, dir
+		return manager, lockRel
 	}
 	if sameFilepath(dir, cwd) {
-		return "", "", ""
+		return "", ""
 	}
 	for current := filepath.Dir(dir); ; current = filepath.Dir(current) {
 		if nodeWorkspaceOwnsPackage(current, dir) {
 			if manager, lockRel, ok := nodeLockfileInDir(cwd, current, preferred); ok {
-				return manager, lockRel, current
+				return manager, lockRel
 			}
 		}
 		if sameFilepath(current, cwd) {
@@ -234,7 +273,7 @@ func nearestNodeLockfile(cwd, dir, packageManager string) (string, string, strin
 			break
 		}
 	}
-	return "", "", ""
+	return "", ""
 }
 
 func nodeLockfileInDir(cwd, dir, preferred string) (string, string, bool) {
@@ -252,20 +291,25 @@ func nodeLockfileInDir(cwd, dir, preferred string) (string, string, bool) {
 	return "", "", false
 }
 
+func nodeLockfileNames(manager string) []string {
+	switch manager {
+	case "npm":
+		return []string{"npm-shrinkwrap.json", "package-lock.json"}
+	case "pnpm":
+		return []string{"pnpm-lock.yaml"}
+	case "yarn":
+		return []string{"yarn.lock"}
+	}
+	return nil
+}
+
 func lockfileForManager(cwd, dir, manager string) (string, bool) {
-	name := map[string]string{
-		"pnpm": "pnpm-lock.yaml",
-		"yarn": "yarn.lock",
-		"npm":  "package-lock.json",
-	}[manager]
-	if name == "" {
-		return "", false
+	for _, name := range nodeLockfileNames(manager) {
+		if path := filepath.Join(dir, name); fileExists(path) {
+			return relPath(cwd, path), true
+		}
 	}
-	path := filepath.Join(dir, name)
-	if !fileExists(path) {
-		return "", false
-	}
-	return relPath(cwd, path), true
+	return "", false
 }
 
 func nodeWorkspaceOwnsPackage(root, dir string) bool {
@@ -273,16 +317,19 @@ func nodeWorkspaceOwnsPackage(root, dir string) bool {
 	if rel == "" {
 		return false
 	}
-	return workspacePatternsInclude(nodeWorkspacePatterns(root), rel)
-}
-
-func nodeWorkspacePatterns(dir string) []string {
-	var patterns []string
-	if pkg, ok := readNodePackage(dir); ok {
-		patterns = append(patterns, pkg.Workspaces...)
+	pkg, _ := readNodePackage(root)
+	manager := packageManagerName(pkg.PackageManager)
+	if manager == "" {
+		manager, _, _ = nodeLockfileInDir(root, root, "")
 	}
-	patterns = append(patterns, pnpmWorkspacePatterns(dir)...)
-	return cleanWorkspacePatterns(patterns)
+	pnpm := pnpmWorkspacePatterns(root)
+	patterns := cleanWorkspacePatterns(pkg.Workspaces)
+	if manager == "yarn" {
+		patterns = yarnWorkspacePatterns(patterns, pkg.yarnVersion())
+	}
+	patterns = append(patterns, pnpm...)
+	npm := manager == "npm" || manager == "" && len(pnpm) == 0
+	return workspacePatternsInclude(patterns, rel, npm)
 }
 
 func pnpmWorkspacePatterns(dir string) []string {
@@ -290,13 +337,18 @@ func pnpmWorkspacePatterns(dir string) []string {
 	if err != nil {
 		return nil
 	}
+	patterns, _ := parsePnpmWorkspacePatterns(data)
+	return patterns
+}
+
+func parsePnpmWorkspacePatterns(data []byte) ([]string, error) {
 	var workspace struct {
 		Packages []string `yaml:"packages"`
 	}
 	if err := yaml.Unmarshal(data, &workspace); err != nil {
-		return nil
+		return nil, err
 	}
-	return workspace.Packages
+	return cleanWorkspacePatterns(workspace.Packages), nil
 }
 
 func cleanWorkspacePatterns(values []string) []string {
@@ -310,7 +362,7 @@ func cleanWorkspacePatterns(values []string) []string {
 	return patterns
 }
 
-func workspacePatternsInclude(patterns []string, rel string) bool {
+func workspacePatternsInclude(patterns []string, rel string, npm bool) bool {
 	rel = cleanWorkspacePatternPath(rel)
 	matched := false
 	for _, pattern := range patterns {
@@ -318,58 +370,84 @@ func workspacePatternsInclude(patterns []string, rel string) bool {
 		if negated {
 			pattern = strings.TrimSpace(strings.TrimPrefix(pattern, "!"))
 		}
-		if workspacePatternMatches(pattern, rel) {
+		if workspacePatternMatches(pattern, rel, npm) {
+			// Modern Yarn and pnpm exclude matches regardless of order.
+			if negated && !npm {
+				return false
+			}
 			matched = !negated
 		}
 	}
 	return matched
 }
 
-func workspacePatternMatches(pattern, rel string) bool {
-	pattern = cleanWorkspacePatternPath(pattern)
+func workspacePatternMatches(pattern, rel string, npm bool) bool {
+	// Package-manager globs use ! for negated classes. Go uses ^.
+	pattern = strings.ReplaceAll(cleanWorkspacePatternPath(pattern), "[!", "[^")
 	if pattern == "" || rel == "" {
 		return false
 	}
-	if ok, err := path.Match(pattern, rel); err == nil && ok {
-		return true
-	}
-	return workspacePatternSegmentsMatch(strings.Split(pattern, "/"), strings.Split(rel, "/"))
+	return workspacePatternSegmentsMatch(strings.Split(pattern, "/"), strings.Split(rel, "/"), npm)
 }
 
-func workspacePatternSegmentsMatch(pattern, rel []string) bool {
-	if len(pattern) == 0 {
-		return len(rel) == 0
-	}
-	if pattern[0] == "**" {
-		for i := 0; i <= len(rel); i++ {
-			if workspacePatternSegmentsMatch(pattern[1:], rel[i:]) {
-				return true
+func workspacePatternSegmentsMatch(pattern, rel []string, npm bool) bool {
+	// matched[i] records whether the pattern so far matches rel[:i].
+	// Each globstar extends those prefixes without enumerating partitions.
+	matched := make([]bool, len(rel)+1)
+	matched[0] = true
+	for _, segment := range pattern {
+		if segment == "**" {
+			for i, name := range rel {
+				matched[i+1] = matched[i+1] || matched[i] && !strings.HasPrefix(name, ".")
+			}
+			continue
+		}
+		// npm requires an explicit leading dot. pnpm and Yarn
+		// also allow a character class to match it.
+		dot := strings.HasPrefix(segment, ".") || strings.HasPrefix(segment, "[.]") || !npm && strings.HasPrefix(segment, "[")
+		// Walk backwards so each ordinary segment consumes exactly one name.
+		for i := len(rel) - 1; i >= 0; i-- {
+			matched[i+1] = false
+			if matched[i] && (dot || !strings.HasPrefix(rel[i], ".")) {
+				matched[i+1], _ = path.Match(segment, rel[i])
 			}
 		}
-		return false
+		matched[0] = false
 	}
-	if len(rel) == 0 {
-		return false
-	}
-	ok, err := path.Match(pattern[0], rel[0])
-	if err != nil || !ok {
-		return false
-	}
-	return workspacePatternSegmentsMatch(pattern[1:], rel[1:])
+	return matched[len(rel)]
 }
 
 func cleanWorkspacePatternPath(value string) string {
-	value = filepath.ToSlash(strings.TrimSpace(value))
-	value = strings.TrimPrefix(value, "./")
-	value = strings.Trim(value, "/")
-	return value
+	// Drop redundant separators and current-directory components without
+	// collapsing a glob across ".." as path.Clean would.
+	parts := strings.Split(filepath.ToSlash(strings.TrimSpace(value)), "/")
+	clean := parts[:0]
+	for _, part := range parts {
+		if part != "" && part != "." {
+			clean = append(clean, part)
+		}
+	}
+	return strings.Join(clean, "/")
 }
 
 func nearestPackageManager(cwd, dir string) string {
 	for current := dir; ; current = filepath.Dir(current) {
-		if pkg, ok := readNodePackage(current); ok && strings.TrimSpace(pkg.PackageManager) != "" {
+		if pkg, ok := readNodePackage(current); ok && pkg.hasManager() {
 			if sameFilepath(current, dir) || nodeWorkspaceOwnsPackage(current, dir) {
-				return strings.TrimSpace(pkg.PackageManager)
+				if declared := strings.TrimSpace(pkg.PackageManager); declared != "" {
+					return declared
+				}
+				manager, _ := pkg.developmentManager()
+				// An advisory hint must not replace a locked installation
+				// with an unlocked one, including an owning workspace's lock.
+				if manager.advisory() {
+					if locked, _ := nearestNodeLockfile(cwd, dir, manager.Name); locked == "" {
+						if other, _ := nearestNodeLockfile(cwd, dir, ""); other != "" {
+							return other
+						}
+					}
+				}
+				return manager.Name
 			}
 		}
 		if sameFilepath(current, cwd) {
@@ -401,55 +479,22 @@ func packageManagerName(value string) string {
 // nodeYarnFrozenInstall installs from the lockfile with Yarn Classic or Berry.
 const nodeYarnFrozenInstall = "if yarn --version | grep -q '^1\\.'; then yarn install --frozen-lockfile; else yarn install --immutable; fi"
 
-func nodePackageCheckCommand(pkg detectedNodePackage) string {
-	manager := pkg.Manager
-	if manager == "" {
-		manager = "npm"
+// Both root detection and setup-jup use the selected manager's lockfile.
+func rootNodeInstall(root string) (string, string) {
+	preferred := packageManagerName(nearestPackageManager(root, root))
+	manager, _, locked := nodeLockfileInDir(root, root, preferred)
+	if !locked {
+		manager = defaultString(preferred, "npm")
+		return manager, manager + " install"
 	}
-	packageRelFromLockfile := relPath(pkg.LockfileDir, pkg.Dir)
 	switch manager {
 	case "pnpm":
-		if pkg.LockfileDir != "" && !sameFilepath(pkg.LockfileDir, pkg.Dir) {
-			command := "pnpm install --frozen-lockfile"
-			if packageRelFromLockfile == "" {
-				return command + " && pnpm " + shellQuoteArg(pkg.ScriptName)
-			}
-			return withWorkingDir(pkg.LockfileDirRel, command+" && pnpm --dir "+shellQuoteArg(packageRelFromLockfile)+" "+shellQuoteArg(pkg.ScriptName))
-		}
-		install := "pnpm install"
-		if pkg.LockfileRel != "" {
-			install += " --frozen-lockfile"
-		}
-		command := install + " && pnpm " + shellQuoteArg(pkg.ScriptName)
-		return withWorkingDir(pkg.Rel, command)
+		return manager, "pnpm install --frozen-lockfile"
 	case "yarn":
-		install := "yarn install"
-		if pkg.LockfileRel != "" {
-			install = nodeYarnFrozenInstall
-		}
-		if pkg.LockfileDir != "" && !sameFilepath(pkg.LockfileDir, pkg.Dir) {
-			return withWorkingDir(pkg.LockfileDirRel, install+" && yarn --cwd "+shellQuoteArg(packageRelFromLockfile)+" run "+shellQuoteArg(pkg.ScriptName))
-		}
-		return withWorkingDir(pkg.Rel, install+" && yarn run "+shellQuoteArg(pkg.ScriptName))
-	case "npm":
-		install := "npm install"
-		if pkg.LockfileDir != "" && sameFilepath(pkg.LockfileDir, pkg.Dir) {
-			install = "npm ci"
-		}
-		if pkg.LockfileDir != "" && !sameFilepath(pkg.LockfileDir, pkg.Dir) {
-			return withWorkingDir(pkg.LockfileDirRel, "npm ci && npm --prefix "+shellQuoteArg(packageRelFromLockfile)+" run "+shellQuoteArg(pkg.ScriptName))
-		}
-		return withWorkingDir(pkg.Rel, install+" && npm run "+shellQuoteArg(pkg.ScriptName))
+		return manager, nodeYarnFrozenInstall
 	default:
-		return withWorkingDir(pkg.Rel, "npm install && npm run "+shellQuoteArg(pkg.ScriptName))
+		return manager, "npm ci"
 	}
-}
-
-func withWorkingDir(rel, command string) string {
-	if rel == "" {
-		return command
-	}
-	return "cd " + shellQuoteArg(rel) + " && " + command
 }
 
 func packageUses(pkg nodePackageJSON, name string) bool {

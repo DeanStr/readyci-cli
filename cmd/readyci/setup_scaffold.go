@@ -23,13 +23,11 @@ type setupOptions struct {
 	WriteHelpers     bool
 	Detect           bool
 	Force            bool
-	ConfigTemplate   *string
+	ApprovedProposal *setupReport
 	ImportSource     string
 	ImportCandidate  string
-	ImportScope      *setupImportScope
 	NetworkAllowlist []string
 	RuntimePins      map[string]string
-	variantAdmission setupVariantAdmission
 }
 
 func setupMakefileScaffold(apiURL, projectID string) string {

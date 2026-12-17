@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,7 +36,7 @@ func TestSetupMovingNodeSelectorIsReviewedAndExplicitRuntimeReplacesIt(t *testin
 	writeSetupRuntimeOverrideFixture(t, "lts/*", "")
 	t.Setenv("READYCI_API_URL", "http://127.0.0.1:9")
 	implicit, err := captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--print", "--project", "fixture"})
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--print", "--project", "fixture"})
 	})
 	if err != nil {
 		t.Fatalf("moving selector blocked setup: %v", err)
@@ -48,7 +49,7 @@ func TestSetupMovingNodeSelectorIsReviewedAndExplicitRuntimeReplacesIt(t *testin
 		t.Fatalf("moving selector was resolved or its review note is missing: %q\n%s", got, implicit)
 	}
 	printed, err := captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--print", "--project", "fixture", "--runtime", "node=24"})
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--print", "--project", "fixture", "--runtime", "node=24"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +64,7 @@ func TestSetupMovingNodeSelectorIsReviewedAndExplicitRuntimeReplacesIt(t *testin
 		t.Fatalf("saved check does not record the runtime pin with its import: %v\n%s", err, printed)
 	}
 	preview, err := captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--preview", "--json", "--project", "fixture", "--runtime", "node=24"})
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--preview", "--json", "--project", "fixture", "--runtime", "node=24"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +88,7 @@ func TestSetupMovingNodeSelectorIsReviewedAndExplicitRuntimeReplacesIt(t *testin
 	}
 	report.ImportScope.Selected.Unresolved = nil
 	unpinned, err := captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--preview", "--json", "--project", "fixture"})
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--preview", "--json", "--project", "fixture"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +103,7 @@ func TestSetupMovingNodeSelectorIsReviewedAndExplicitRuntimeReplacesIt(t *testin
 		t.Fatal("preview wrote configuration")
 	}
 	_, err = captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--write-config", "--project", "fixture", "--runtime", "node=24"})
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--write-config", "--project", "fixture", "--runtime", "node=24"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +121,7 @@ func TestSetupMovingNodeSelectorIsReviewedAndExplicitRuntimeReplacesIt(t *testin
 		t.Fatalf("source constraints were lost: %q", requirement)
 	}
 	_, err = captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--preview", "--runtime", "node=24"})
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--preview", "--runtime", "node=24"})
 	})
 	if err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("existing configuration must require explicit regeneration: %v", err)
@@ -140,7 +141,7 @@ func TestSetupRuntimeOverrideReplacesEveryUntranslatedNodeSelector(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			writeSetupRuntimeOverrideFixture(t, test.version, test.inputs)
 			printed, err := captureStdoutForCLITest(t, func() error {
-				return setupCommand([]string{"--print", "--runtime", "node=24"})
+				return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--print", "--runtime", "node=24"})
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -161,7 +162,7 @@ func TestSetupRuntimeOverrideReplacesEveryUntranslatedNodeSelector(t *testing.T)
 func TestSetupRuntimeOverrideReviewsConflictingRepositoryDeclaration(t *testing.T) {
 	writeSetupRuntimeOverrideFixture(t, "lts/*", "")
 	printed, err := captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--print", "--runtime", "node=22"})
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--print", "--runtime", "node=22"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +189,7 @@ func TestSetupRuntimeOverrideRejectsIncompatibleRequirementsBeforeWriting(t *tes
 		t.Run(test.name, func(t *testing.T) {
 			writeSetupRuntimeOverrideFixture(t, test.version, test.inputs)
 			_, err := captureStdoutForCLITest(t, func() error {
-				return setupCommand([]string{"--write-config", "--runtime", test.pin})
+				return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--write-config", "--runtime", test.pin})
 			})
 			if err == nil {
 				t.Fatal("incompatible selection was accepted")
@@ -209,7 +210,7 @@ func TestSetupRuntimeOverrideKeepsIndependentRuntimePins(t *testing.T) {
         with: {python-version: '3.12'}
 `)
 	printed, err := captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--print", "--runtime", "node=24", "--runtime", "pnpm=10.33.4", "--runtime", "go=1.25.13", "--runtime", "python=3.12.3"})
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--print", "--runtime", "node=24", "--runtime", "pnpm=10.33.4", "--runtime", "go=1.25.13", "--runtime", "python=3.12.3"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +255,7 @@ func TestSetupRuntimeOverrideRejectsInvalidFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"--runtime", ""}, {"--runtime", "node"}, {"--runtime", "node=lts/*"},
 		{"--runtime", "node=installed"}, {"--runtime", "node=>=24"}, {"--runtime", "node=024"},
-		{"--runtime", "node=24.1.2.3"}, {"--runtime", "ruby=3.4"},
+		{"--runtime", "node=24.1.2.3"}, {"--runtime", "dotnet=9"},
 		{"--runtime", "node=24", "--runtime", "node=22"},
 		{"--runtime", "node=24", "--detect=false"},
 		{"--runtime", "node=24", "--helper", "shell-syntax"},
@@ -267,5 +268,140 @@ func TestSetupRuntimeOverrideRejectsInvalidFlags(t *testing.T) {
 				t.Fatalf("invalid flags did not produce a configuration error: %v", err)
 			}
 		})
+	}
+}
+
+func TestSetupRubyWorkflow(t *testing.T) {
+	chdirCLITestRepo(t, "ruby-workflow")
+	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
+	t.Setenv("READYCI_API_TOKEN", "")
+	for _, tc := range []struct{ version, extra, pin, want string }{
+		{"3.4.6", "", "", "3.4.6"},
+		{"ruby-3.4.6", "", "", "3.4.6"},
+		{"head", "", "ruby=3.4", "3.4"},
+		{"3.4.6", "          bundler-cache: true\n", "", ""},
+	} {
+		writeFileForRepoMapTest(t, ".github/workflows/ci.yml", `jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: `+tc.version+"\n"+tc.extra+`      - run: ruby test/runner.rb
+`)
+		args := []string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--print", "--project", "fixture"}
+		if tc.pin != "" {
+			args = append(args, "--runtime", tc.pin)
+		}
+		printed, err := captureStdoutForCLITest(t, func() error { return setupCommand(args) })
+		if tc.want == "" {
+			if err == nil || !strings.Contains(err.Error()+printed, "bundler-cache") {
+				t.Fatalf("implicit dependency install lost: %v %s", err, printed)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.ParseProjectConfig([]byte(printed), "Ruby workflow")
+		if err != nil || cfg.Checks["tests"].RuntimeRequirements["ruby"] != tc.want || !strings.Contains(printed, "index.rubygems.org") {
+			t.Fatalf("Ruby workflow: %v %s", err, printed)
+		}
+	}
+}
+
+func TestSetupRubyWorkflowVersionFile(t *testing.T) {
+	chdirCLITestRepo(t, "ruby-version-file")
+	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
+	t.Setenv("READYCI_API_TOKEN", "")
+	writeFileForRepoMapTest(t, ".ruby-version", "ruby-3.4.6\n")
+	writeFileForRepoMapTest(t, "Makefile", "test:\n\techo testing\n")
+	for _, input := range []string{"", "        with: {ruby-version: .ruby-version}\n"} {
+		writeFileForRepoMapTest(t, ".github/workflows/ci.yml", `jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ruby/setup-ruby@v1
+`+input+"      - run: make test\n")
+		printed, err := captureStdoutForCLITest(t, func() error {
+			return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--print", "--project", "fixture"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.ParseProjectConfig([]byte(printed), "Ruby workflow")
+		if err != nil || cfg.Checks["tests"].RuntimeRequirements["ruby"] != "3.4.6" {
+			t.Errorf("%v %s", err, printed)
+		}
+	}
+}
+
+func TestSetupRubyJobDiscovery(t *testing.T) {
+	root := t.TempDir()
+	for _, cmd := range []string{"bundle exec rspec", "bundle exec rake test", "bin/rails test", "ruby test/runner.rb", "ruby -I test test/models_test.rb"} {
+		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ruby.yml"), `jobs:
+  rspec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ruby/setup-ruby@v1
+        with: {ruby-version: '3.4.6'}
+      - run: bundle install
+      - run: `+cmd+"\n")
+		candidates := setupImportCandidates(root, "github-actions")
+		if len(candidates) != 1 || candidates[0].ID != "github-actions:.github/workflows/ruby.yml:rspec" || len(candidates[0].Unsupported) != 0 {
+			t.Errorf("%s: %+v", cmd, candidates)
+		}
+	}
+}
+
+func TestSetupOpaqueWorkflowRuntimePresence(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, "Makefile"), "test:\n\techo testing\n")
+	for _, tc := range []struct{ action, runtime, version string }{{"actions/setup-python@v5", "python", "3.10"}, {"ruby/setup-ruby@v1", "ruby", "head"}} {
+		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/test.yml"), "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: "+tc.action+"\n        with: {"+tc.runtime+"-version: "+tc.version+"}\n      - run: make test\n")
+		jobs := setupImportCandidates(root, "github-actions")
+		if len(jobs) != 1 {
+			t.Fatalf("unexpected jobs: %+v", jobs)
+		}
+		check := setupImportedCheck(root, jobs[0])
+		if check.RuntimeRequirements[tc.runtime] != "installed" {
+			t.Errorf("%s: %+v", tc.action, check.RuntimeRequirements)
+		}
+	}
+}
+
+func TestSetupRubyNonTestInvocations(t *testing.T) {
+	if !shellCommandLooksLikeVerification("rake test --execute-continue 'puts 123'") {
+		t.Error("execute-continue still runs the requested task")
+	}
+	for _, cmd := range []string{"bundle exec rspec --version", "rspec -h", "bundle exec rspec --dry-run", "rake test:prepare", "rails test --help", "rake -n test", "rspec --help", "bundle exec rake test --prereqs", "rake test -P", "rake test --where", "rake test -W", "bundle exec rake test -Ttest", "rake test --tasks=test", "rake test --describe=test", "rake test -Wtest",
+		"bundle exec rake test --execute 'puts 123'", "rake test --execute-print=123", "rake test -e 'puts 123'", "rake test -p123", "rake test -AT", "rake test -An", "rake test -sP",
+	} {
+		if shellCommandLooksLikeVerification(cmd) {
+			t.Errorf("treated %q as tests", cmd)
+		}
+	}
+}
+
+func TestSetupSequentialRubyActions(t *testing.T) {
+	root := t.TempDir()
+	for _, selector := range []string{"head", "3.4"} {
+		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/test.yml"), `jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ruby/setup-ruby@v1
+        with: {ruby-version: '`+selector+`'}
+      - run: bundle exec rspec
+      - uses: ruby/setup-ruby@v1
+        with: {ruby-version: '3.4.6'}
+      - run: bundle exec rspec
+`)
+		for _, pins := range []map[string]string{nil, {"ruby": "3.4.6"}} {
+			jobs := setupImportCandidates(root, "github-actions", pins)
+			if len(jobs) != 1 || !strings.Contains(strings.Join(jobs[0].Unsupported, " "), "sequential runtime") {
+				t.Errorf("sequential actions allowed with pins %v", pins)
+			}
+		}
 	}
 }

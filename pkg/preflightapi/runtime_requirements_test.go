@@ -214,3 +214,16 @@ func TestSelectRuntimeVersionsPrefersTheImageDefaultForPythonAndJava(t *testing.
 		t.Fatal("single-version image satisfied a Java series it does not install")
 	}
 }
+
+func TestRubyRuntimeSelection(t *testing.T) {
+	for requirement, want := range map[string]string{"installed": "3.4.13", "3.4": "3.4.13", "3.4.6": "3.4.6", "3.3": ""} {
+		requirements := map[string]string{"ruby": requirement}
+		if _, err := SelectRuntimeVersions(requirements, nil); err == nil {
+			t.Fatal("an image without Ruby satisfied the requirement")
+		}
+		got, err := SelectRuntimeVersions(requirements, RuntimeInventory{"ruby": {"3.4.13", "3.4.6", "3.4.14"}})
+		if (err != nil) != (want == "") || got["ruby"] != want {
+			t.Fatalf("Ruby %s: got %v, %v, want %s", requirement, got, err, want)
+		}
+	}
+}

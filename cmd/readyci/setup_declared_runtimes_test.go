@@ -92,7 +92,7 @@ func TestSetupRuntimeDeclarationCommentsAndUnrelatedUnsafeMetadata(t *testing.T)
 	}
 }
 func TestSetupSelectedUnsupportedRuntimeDeclarationsDoNotDisappear(t *testing.T) {
-	for _, test := range []struct{ command, path, value string }{{"bundle exec rake test", ".ruby-version", "3.4.0\n"}, {"dotnet test", "global.json", `{"sdk":{"version":"9.0.100"}}`}} {
+	for _, test := range []struct{ command, path, value string }{{"dotnet test", "global.json", `{"sdk":{"version":"9.0.100"}}`}} {
 		root := t.TempDir()
 		writeFileForRepoMapTest(t, filepath.Join(root, test.path), test.value)
 		requirements, notes := setupDeclaredRuntimeRequirements(root, []string{test.command})
@@ -168,5 +168,20 @@ func TestSetupJavaVersionDeclarationIsARuntimeRequirement(t *testing.T) {
 	}
 	if requirements, notes := setupDeclaredRuntimeRequirements(t.TempDir(), []string{"gradle test"}); len(notes) != 0 || requirements["java"] != "installed" {
 		t.Fatalf("a Gradle command without a declaration did not require the installed Java: %v %v", requirements, notes)
+	}
+}
+
+func TestSetupRubyRequirements(t *testing.T) {
+	for value, want := range map[string]string{"": "installed", "3.4.6": "3.4.6", "ruby-3.4.13": "3.4.13"} {
+		root := t.TempDir()
+		if value != "" {
+			writeFileForRepoMapTest(t, filepath.Join(root, ".ruby-version"), value+"\n")
+		}
+		for _, command := range []string{"ruby test/runner.rb", "bundle exec rake test", "gem install rake"} {
+			requirements, notes := setupDeclaredRuntimeRequirements(root, []string{command})
+			if requirements["ruby"] != want || len(notes) != 0 {
+				t.Fatalf("%s with %q: %v %v", command, value, requirements, notes)
+			}
+		}
 	}
 }

@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/DeanStr/readyci-cli/pkg/config"
 )
 
 func shouldSkipDetectDir(name string) bool {
@@ -16,17 +14,6 @@ func shouldSkipDetectDir(name string) bool {
 	default:
 		return false
 	}
-}
-
-func nodeCheckName(rel string) string {
-	if rel == "" {
-		return "web"
-	}
-	base := sanitizeCheckName(filepath.Base(rel))
-	if base == "" || base == "." {
-		return "node-" + sanitizeCheckName(rel)
-	}
-	return base
 }
 
 func uniqueCheckName(name string, used map[string]bool) string {
@@ -63,16 +50,6 @@ func sanitizeCheckName(value string) string {
 		}
 	}
 	return strings.Trim(b.String(), "-")
-}
-
-func appendExistingRelFiles(values []string, cwd, rel string, names ...string) []string {
-	for _, name := range names {
-		joined := relJoin(rel, name)
-		if fileExists(filepath.Join(cwd, filepath.FromSlash(joined))) {
-			values = append(values, joined)
-		}
-	}
-	return values
 }
 
 func relJoin(rel, child string) string {
@@ -135,49 +112,6 @@ func uniqueStrings(values []string) []string {
 		out = append(out, value)
 	}
 	return out
-}
-
-func containsCheckName(checks []detectedCheck, name string) bool {
-	for _, check := range checks {
-		if check.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func commandListForExistingChecks(checks []detectedCheck, candidates ...string) config.CommandList {
-	var out config.CommandList
-	for _, candidate := range candidates {
-		if containsCheckName(checks, candidate) {
-			out = append(out, candidate)
-		}
-	}
-	return out
-}
-
-func filterDetectedAffectedProfiles(profiles []string, checks []detectedCheck) []string {
-	if len(profiles) == 0 || len(checks) == 0 {
-		return nil
-	}
-	checkMap := make(map[string]config.CheckConfig, len(checks))
-	for _, check := range checks {
-		checkMap[check.Name] = config.CheckConfig{Command: check.Command}
-	}
-	var filtered []string
-	for _, profile := range uniqueStrings(profiles) {
-		rules, ok := affectedProfileRules(profile)
-		if !ok {
-			continue
-		}
-		for _, rule := range rules {
-			if len(existingAffectedProfileChecks(checkMap, rule)) > 0 {
-				filtered = append(filtered, profile)
-				break
-			}
-		}
-	}
-	return filtered
 }
 
 func isLikelyVitePackage(pkg detectedNodePackage) bool {

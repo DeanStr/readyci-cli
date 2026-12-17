@@ -7,46 +7,116 @@ import (
 	"testing"
 )
 
-func TestDetectedNodeScriptSkipsPlaceholderEntrypoints(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		scripts map[string]string
-		want    string
-	}{
-		{"printed placeholder", map[string]string{"test": "echo 'Tests are not implemented'", "check": "vitest run"}, "check"},
-		{"different printed placeholder", map[string]string{"test": "printf '%s\\n' 'TODO: add tests'", "check": "vitest run"}, "check"},
-		{"failing npm placeholder", map[string]string{"test": "echo 'Error: no test specified' && exit 1", "check": "vitest run"}, "check"},
-		{"success no-op", map[string]string{"test": "true", "check": "vitest run"}, "check"},
-		{"empty test suite", map[string]string{"test": ":; exit 0", "check": "vitest run"}, "check"},
-		{"fallback to CI suite", map[string]string{"test": "echo 'Tests are not implemented'", "test:ci": "node scripts/run-ci.js", "check": "vitest run"}, "test:ci"},
-		{"only placeholders", map[string]string{"test": "echo 'Tests are not implemented'", "test:ci": "exit 0", "test:unit": "printf pending"}, ""},
-		{"custom test script", map[string]string{"test": "node scripts/test.js", "check": "vitest run"}, "test"},
-		{"custom executable", map[string]string{"test": "./scripts/check-suite", "check": "vitest run"}, "test"},
-		{"shell assertion", map[string]string{"test": "[[ -f package.json ]]", "check": "vitest run"}, "test"},
-		{"arithmetic assertion", map[string]string{"test": "(( 1 == 1 ))", "check": "vitest run"}, "test"},
-		{"real suite after logging", map[string]string{"test": "echo 'Error: no test specified is an old placeholder'; vitest run", "check": "vitest run"}, "test"},
-		{"real suite from command substitution", map[string]string{"test": "echo \"$(node scripts/test.js)\"", "check": "vitest run"}, "test"},
+func TestDetectedNodeScriptConventionalCommands(t *testing.T) {
+	for _, cmd := range []string{"node --test", "node --test test/unit.js", "vitest", "vitest run", "jest --ci", "ava", "playwright test", "mocha --require test/support/env --reporter spec --check-leaks test/ test/acceptance/", "pnpm lint && pnpm typecheck && vitest --run --coverage", "pnpm lint && pnpm test:types && pnpm vitest run"} {
+		root := t.TempDir()
+		scripts := map[string]string{"test": cmd, "lint": "eslint", "typecheck": "tsc", "test:types": "tsc", "test:unit": "jest"}
+		data, _ := json.Marshal(map[string]any{"scripts": scripts})
+		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), string(data))
+		if got, err := detectedNodeScript(root); got != "test" || err != nil {
+			t.Errorf("%s selected %q: %v", cmd, got, err)
+		}
+	}
+}
+
+func TestAmbiguousNodeScriptsRequireConfiguration(t *testing.T) {
+	for _, cmd := range []string{
+		"echo TODO", "true", "exit 0; node --test", "node --test &", "vitest || true", "vitest | tee result",
+		"node --test --help", "jest --listTests", "mocha --dry-run", "vitest list", "vitest --merge-reports", "vitest -v",
+		"pnpm run \"/^test:.*/\"", "npm test --workspaces --if-present", "npm run e2e", "pnpm --filter app test",
+		"cd sub && npm test", "bash -c 'node --test'", "node scripts/test.js", "pnpm lint && vitest", "pnpm vitest run",
+		"suite() { node --test; }; suite", "echo $(node --test)", "NODE_ENV=test vitest", "node --test $SUITE",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := t.TempDir()
-			data, err := json.Marshal(map[string]any{"scripts": tc.scripts})
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeFileForRepoMapTest(t, filepath.Join(repo, "package.json"), string(data))
-			got, ok := detectedNodeScript(repo)
-			if got != tc.want || ok != (tc.want != "") {
-				t.Fatalf("detectedNodeScript() = %q, %v; want %q, %v", got, ok, tc.want, tc.want != "")
-			}
-		})
+		root := t.TempDir()
+		data, _ := json.Marshal(map[string]any{"scripts": map[string]string{"test": cmd, "vitest": "echo shadowed", "test:unit": "node --test", "check": "jest"}})
+		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), string(data))
+		if got, err := detectedNodeScript(root); got != "" || err == nil || !strings.Contains(err.Error(), "scripts.test") {
+			t.Errorf("%s silently selected %q: %v", cmd, got, err)
+		}
+	}
+}
+
+func TestSetupKeepsBackgroundRuntimeInputs(t *testing.T) {
+	if got := inspectSetupShell("bundle exec rspec &").runtimes(); !containsString(got, "ruby") {
+		t.Errorf("lost runtime %v", got)
 	}
 }
 
 func TestNodeSetupUsesRealCheckInsteadOfPlaceholderTest(t *testing.T) {
 	repo := t.TempDir()
-	writeFileForRepoMapTest(t, filepath.Join(repo, "package.json"), `{"scripts":{"check":"vitest run","test":"echo 'Tests are not implemented'"}}`)
+	writeFileForRepoMapTest(t, filepath.Join(repo, "package.json"), `{"scripts":{"check":"vitest run","test":"echo 'Error: no test specified' && exit 1"}}`)
 	template, ok := basicDetectedProjectTemplate(repo, "fixture", "", "remote-ci", false)
 	if !ok || !strings.Contains(template, "npm run check") || strings.Contains(template, "npm test") {
 		t.Fatalf("setup did not preserve the real suite: ok=%v\n%s", ok, template)
+	}
+}
+
+func TestDetectedNodeScriptNpmWorkspace(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, "packages/a/package.json"), `{"name":"@repo/a","scripts":{"test":"ruby suite.rb"}}`)
+	writeFileForRepoMapTest(t, filepath.Join(root, "packages/b/package.json"), `{"name":"b","scripts":{"test":"echo no tests"}}`)
+	writeFileForRepoMapTest(t, filepath.Join(root, "examples/c/package.json"), `{"name":"c","scripts":{"test":"node --test"}}`)
+	for command, want := range map[string]bool{
+		"npm --workspace packages/a run test":  true,
+		"npm run test --workspace=@repo/a":     true,
+		"npm -w ./packages/a test":             true,
+		"npm --workspace b --if-present test":  false,
+		"npm --workspace examples/c test":      false,
+		"npm --workspace $TARGET test":         false,
+		"npm --workspace packages/a -w b test": false,
+	} {
+		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"workspaces":["packages/*"],"scripts":{"check":"`+command+`"}}`)
+		if got, err := detectedNodeScript(root); got != "" || err == nil {
+			t.Errorf("%s selected %q, %v", command, got, err)
+		}
+		if want {
+			if got, notes := setupDeclaredRuntimeRequirements(root, []string{command}); got["ruby"] == "" || len(notes) != 0 {
+				t.Errorf("%s member runtimes %v notes %v", command, got, notes)
+			}
+		}
+	}
+}
+
+func TestDetectedNodeScriptPnpmAncestor(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"scripts":{"check":"cd sub && pnpm test:custom","test:custom":"ruby suite.rb"}}`)
+	writeFileForRepoMapTest(t, filepath.Join(root, "sub/file"), "")
+	if name, err := detectedNodeScript(root); err == nil || name != "" {
+		t.Errorf("selected delegated script: %q, %v", name, err)
+	}
+	writeFileForRepoMapTest(t, filepath.Join(root, "sub/pnpm-workspace.yaml"), "packages: ['other']\n")
+	if name, _ := detectedNodeScript(root); name != "" {
+		t.Errorf("looked above workspace for %q", name)
+	}
+	if got, _ := setupDeclaredRuntimeRequirements(root, []string{"cd sub && pnpm test:custom"}); got["ruby"] != "" {
+		t.Errorf("inherited ancestor script outside workspace: %v", got)
+	}
+}
+
+func TestSetupUnresolvedWorkspaceEntrypoint(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, "pnpm-workspace.yaml"), "packages: ['packages/*']\n")
+	writeFileForRepoMapTest(t, filepath.Join(root, "packages/a/package.json"), `{"name":"a","scripts":{"test":"node --test"}}`)
+	writeFileForRepoMapTest(t, filepath.Join(root, "go.mod"), "module example.com/fixture\n")
+	for _, command := range []string{"pnpm -r test", "pnpm recursive run test", "pnpm --filter a test", "npm -w a -w b test", "npm --workspace $TARGET run test", "npm --workspace=$TARGET run test", "pnpm --filter $TARGET test"} {
+		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"scripts":{"check":"`+command+`"}}`)
+		template, err := setupDetectedTemplate(root, "fixture", setupOptions{})
+		if err == nil || !strings.Contains(err.Error(), "scripts.check") || template != "" {
+			t.Errorf("%s: expected explicit scope review instead of a partial template, err = %v", command, err)
+		}
+		if _, ok := basicInferredProjectTemplate(root, "fixture", ""); ok {
+			t.Errorf("%s silently inferred a partial check", command)
+		}
+	}
+}
+
+func TestWorkspacePatternSegmentsRepeatedGlobstars(t *testing.T) {
+	dir := strings.Repeat("src/", 18)
+	for _, prefix := range []string{strings.Repeat("**/", 18), strings.Repeat("**/src/", 9)} {
+		if workspacePatternMatches(prefix+"missing", dir+"web", false) ||
+			!workspacePatternMatches(prefix+"web", dir+"web", false) ||
+			workspacePatternMatches(prefix+"web", dir+".hidden/web", false) {
+			t.Errorf("unexpected match for %q", prefix)
+		}
 	}
 }

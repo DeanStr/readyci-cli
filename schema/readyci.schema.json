@@ -789,12 +789,14 @@
             },
             "runtime_requirements": {
               "type": "object",
-              "maxProperties": 8,
+              "maxProperties": 10,
               "propertyNames": {
                 "enum": [
                   "node",
                   "go",
                   "python",
+                  "java",
+                  "ruby",
                   "rust",
                   "cargo",
                   "npm",
@@ -1101,7 +1103,7 @@
                 "candidate": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "Import candidate ID from readyci setup --preview --json. A preview reports an ID that matches no current job.",
+                  "description": "List candidate IDs with readyci setup --preview --import github-actions --json --force or readyci setup --preview --import make --json --force. Preview leaves the existing configuration unchanged.",
                   "allOf": [
                     {
                       "pattern": "\\S"
@@ -1116,7 +1118,7 @@
                 "runtime_pins": {
                   "type": "object",
                   "additionalProperties": false,
-                  "description": "Numeric runtime choices given with readyci setup --runtime for this import.",
+                  "description": "Numeric runtime choices given with readyci setup --candidate ID --runtime for this import.",
                   "properties": {
                     "go": {
                       "$ref": "#/$defs/setupRuntimePin"
@@ -1125,6 +1127,12 @@
                       "$ref": "#/$defs/setupRuntimePin"
                     },
                     "pnpm": {
+                      "$ref": "#/$defs/setupRuntimePin"
+                    },
+                    "java": {
+                      "$ref": "#/$defs/setupRuntimePin"
+                    },
+                    "ruby": {
                       "$ref": "#/$defs/setupRuntimePin"
                     },
                     "python": {

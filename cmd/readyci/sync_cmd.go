@@ -20,6 +20,7 @@ import (
 )
 
 type syncDryRunOptions struct {
+	UploadPlans      []checkRunPlan
 	CheckName        string
 	ChangeMode       string
 	RegisteredClient *api.Client
@@ -132,6 +133,12 @@ func buildSyncDryRunReport(ctx context.Context, cwd string, cfg config.ProjectCo
 		ExcludePatterns:  syncConfig.Exclude,
 		IncludeUntracked: syncConfig.IncludeUntracked,
 		ReviewedFixtures: syncConfig.ReviewedFixtures,
+	}
+	if len(options.UploadPlans) > 0 {
+		buildOptions, err = executionSessionBuildOptions(options.UploadPlans, buildOptions)
+		if err != nil {
+			return syncDryRunReport{}, cliConfigError(err.Error(), err)
+		}
 	}
 	sessionViewDigest := ""
 	if options.RegisteredClient != nil {

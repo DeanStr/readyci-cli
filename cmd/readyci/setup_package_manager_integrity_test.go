@@ -48,6 +48,16 @@ func TestSetupPinnedPackageManagerMetadataSurvivesWorkflowImport(t *testing.T) {
 			}
 			repo := t.TempDir()
 			writeFileForRepoMapTest(t, filepath.Join(repo, "package.json"), string(data))
+			// The pinned Vue manifest references a catalog. Supply a minimal
+			// registry-only workspace for this isolated pin test.
+			if fixture.Repository == "vuejs/core" {
+				writeFileForRepoMapTest(t, filepath.Join(repo, "pnpm-workspace.yaml"), `catalog:
+  '@babel/parser': '*'
+  '@babel/types': '*'
+  estree-walker: '*'
+  vite: '*'
+`)
+			}
 			pin := map[string]string{"sveltejs/svelte": setupSveltePnpmIntegrityPin, "vuejs/core": "12.11.2"}[fixture.Repository]
 			if pin == "" {
 				t.Fatalf("unexpected fixture repository %s", fixture.Repository)
@@ -61,7 +71,7 @@ func TestSetupPinnedPackageManagerMetadataSurvivesWorkflowImport(t *testing.T) {
 			if len(candidates) != 1 || len(candidates[0].Unsupported) > 0 || candidates[0].RuntimeRequirements["pnpm"] != pin {
 				t.Fatalf("package.json fallback lost the exact package manager pin: %+v", candidates)
 			}
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci", Image: "ubuntu-24.04-ci"}, candidates)
+			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/tests.yml:tests")
 			if err != nil {
 				t.Fatal(err)
 			}

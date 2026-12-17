@@ -28,7 +28,6 @@ type matchedJobFixture struct {
 	Job                      string             `json:"job"`
 	Matrix                   map[string]any     `json:"matrix"`
 	CandidateID              string             `json:"candidate_id"`
-	DetectedTestEntrypoint   bool               `json:"detected_test_entrypoint"`
 	Check                    string             `json:"check"`
 	TestStep                 string             `json:"test_step"`
 	ReviewedNetworkAllowlist []string           `json:"reviewed_network_allowlist"`
@@ -98,7 +97,7 @@ func TestSetupMatchedWholeJobAcceptance(t *testing.T) {
 				}
 			}
 			parentID := "github-actions:" + fixture.Workflow + ":" + fixture.Job
-			if selected == nil || selected.TestEntrypoint != fixture.DetectedTestEntrypoint || len(selected.Unsupported) > 0 || !reflect.DeepEqual(selected.Matrix, matrix) ||
+			if selected == nil || selected.Command == "" || len(selected.Unsupported) > 0 || !reflect.DeepEqual(selected.Matrix, matrix) ||
 				(selected.ParentJobID != "" && selected.ParentJobID != parentID) || (selected.ParentJobID == "" && selected.ID != parentID) {
 				t.Fatalf("selected upstream cell changed: %+v", selected)
 			}

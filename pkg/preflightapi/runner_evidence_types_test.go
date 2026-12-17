@@ -46,6 +46,13 @@ func TestRunnerEvidenceAttestationBindsStableExecution(t *testing.T) {
 		t.Fatalf("attestation = %+v", attestation)
 	}
 
+	bundled := spec
+	bundled.GoSDKDiskSHA256 = GoSDKDisks()[0].SHA256
+	withBundle, err := NewRunnerEvidenceAttestation(bundled, StatusSucceeded, 0)
+	if err != nil || withBundle.ExecutionDigest == attestation.ExecutionDigest {
+		t.Fatalf("bundled archive missing from execution digest: %v", err)
+	}
+
 	ephemeral := spec
 	ephemeral.ClaimToken = "different"
 	ephemeral.LeaseExpiresAt = timePointer(time.Now().Add(2 * time.Hour))

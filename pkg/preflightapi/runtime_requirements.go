@@ -14,7 +14,7 @@ import (
 // The first version is the image default; remaining versions are numerically ordered.
 type RuntimeInventory map[string][]string
 
-var runtimeNames = map[string]bool{"node": true, "go": true, "python": true, "java": true, "rust": true, "cargo": true, "npm": true, "pnpm": true, "yarn": true}
+var runtimeNames = map[string]bool{"node": true, "go": true, "python": true, "java": true, "ruby": true, "rust": true, "cargo": true, "npm": true, "pnpm": true, "yarn": true}
 
 // SupportedRuntimeRequirement reports whether name is a runtime family that
 // runtime requirements, image inventories and providers can express.
@@ -433,7 +433,7 @@ func NormalizeImageRuntimeInventory(inventories map[string]RuntimeInventory) (ma
 // moves a requirement its default already satisfied. Only a requirement the
 // default cannot satisfy selects another installed version. Node predates
 // this rule and keeps selecting its highest satisfying installed version.
-var runtimePrefersImageDefault = map[string]bool{"python": true, "java": true}
+var runtimePrefersImageDefault = map[string]bool{"python": true, "java": true, "ruby": true}
 
 // selectInstalledRuntimeVersion selects one of the candidates, whose first
 // entry is the image default: the default for "installed" and for the families
@@ -613,6 +613,13 @@ func NormalizeNodeRuntimeRequirement(value string) (string, error) {
 // Partial comparison bounds follow the setup actions' series semantics.
 func NormalizeSetupRuntimeRequirement(runtime, value string) (string, error) {
 	switch runtime {
+	case "ruby":
+		if !setupRuntimePinPattern.MatchString(value) {
+			return "", fmt.Errorf("runtime ruby requires a numeric version or series")
+		}
+		// Ruby only accepts pins. Apply the same numeric bounds as other
+		// setup actions before accepting the value for a saved import.
+		fallthrough
 	case "node", "go", "python", "java", "pnpm":
 		normalized, err := normalizeSemverRuntimeRequirement(runtime, runtime, value)
 		if err != nil {

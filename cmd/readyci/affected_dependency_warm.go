@@ -11,19 +11,71 @@ import (
 )
 
 func dependencyWarmPreview(cwd string, plans []affectedCheckPlan, cfg config.ProjectConfig, resolve checkResolveOptions) ([]string, error) {
-	if resolve.SkipWarm {
-		return []string{"Automatic dependency preparation skipped (--skip-warm); tests retain their configured network policy"}, nil
-	}
 	warm, err := dependencyWarmPlansForAffected(cwd, plans, cfg, resolve)
 	if err != nil {
 		return nil, cliConfigError(err.Error(), err)
 	}
+	warnings, err := runtimeDownloadWarnings(checkRunPlansFromAffected(plans), warm)
+	if err != nil {
+		return nil, err
+	}
+	return append(dependencyWarmNotes(warm, resolve.SkipWarm), warnings...), nil
+}
+
+func cachePreview(mode string, paths, keyFiles []string) string {
+	details := []string{defaultString(mode, "cache-only")}
+	for _, path := range paths {
+		details = append(details, fmt.Sprintf("path=%q", path))
+	}
+	for _, path := range keyFiles {
+		details = append(details, fmt.Sprintf("key_file=%q", path))
+	}
+	return strings.Join(details, " ")
+}
+
+func dependencyWarmNotes(warm []affectedCheckPlan, skip bool) []string {
+	if skip {
+		return []string{"Automatic dependency preparation skipped (--skip-warm); tests retain their configured network policy"}
+	}
 	var notes []string
 	for _, selected := range warm {
 		p := selected.Plan
-		notes = append(notes, fmt.Sprintf("Automatic dependency preparation: %s; command=%q; network_mode=%s; network_allowlist=%s", p.Name, p.Options.Command, p.Options.NetworkMode, strings.Join(p.Options.NetworkAllowlist, ",")))
+		details := []string{fmt.Sprintf("Automatic dependency preparation: %s", p.Name)}
+		for _, cmd := range p.Options.PrepareCommands {
+			details = append(details, fmt.Sprintf("prepare=%q", cmd))
+		}
+		if p.Options.Command != "" {
+			details = append(details, fmt.Sprintf("command=%q", p.Options.Command))
+		}
+		for _, step := range p.Options.Steps {
+			details = append(details, fmt.Sprintf("step=%q command=%q always=%t", step.Name, step.Command, step.Always))
+		}
+		for _, cmd := range p.Options.PostCommands {
+			details = append(details, fmt.Sprintf("post=%q", cmd))
+		}
+		for _, cmd := range p.Options.AlwaysCommands {
+			details = append(details, fmt.Sprintf("always=%q", cmd))
+		}
+		for _, path := range p.Options.ArtifactPaths {
+			details = append(details, fmt.Sprintf("artifact=%q", path))
+		}
+		if p.Options.KeepFailed {
+			details = append(details, "keep_failed=true (failed workspace archive retained)")
+		}
+		if p.Options.Docker || p.Options.Container != "" || len(p.Services) > 0 {
+			details = append(details, fmt.Sprintf("docker=%t", p.Options.Docker))
+			if p.Options.Container != "" {
+				details = append(details, fmt.Sprintf("container=%q", p.Options.Container))
+			}
+			if len(p.Services) > 0 {
+				details = append(details, "services="+strings.Join(p.Services, ","))
+			}
+		}
+		details = append(details, "cache="+cachePreview(p.Options.CacheMode, p.Options.CachePaths, p.Options.CacheKeyFiles))
+		details = append(details, "network_mode="+p.Options.NetworkMode, "network_allowlist="+strings.Join(p.Options.NetworkAllowlist, ","))
+		notes = append(notes, strings.Join(details, "; "))
 	}
-	return notes, nil
+	return notes
 }
 
 func dependencyWarmPlansForAffected(_ string, plans []affectedCheckPlan, cfg config.ProjectConfig, resolveOptions checkResolveOptions) ([]affectedCheckPlan, error) {
@@ -177,6 +229,7 @@ func specializedDependencyWarmRunPlans(template checkRunPlan, resolvedPlans []ve
 	plans := make([]checkRunPlan, 0, len(resolvedPlans))
 	for _, resolved := range resolvedPlans {
 		plan := template
+		plan.UsesWarmNetwork = true
 		plan.DependencyWarmTargets = append([]string(nil), resolved.DependencyWarmTargets...)
 		plan.Options.CacheDependencyCheck = resolved.Run.CacheDependencyCheck
 		plan.Options.CacheContainer = resolved.Run.CacheContainer
@@ -202,14 +255,13 @@ func specializedDependencyWarmRunPlans(template checkRunPlan, resolvedPlans []ve
 }
 
 func warmDependencyResolveOptions(resolveOptions checkResolveOptions, cfg config.ProjectConfig) (checkResolveOptions, error) {
-	warmMode := strings.TrimSpace(cfg.Network.WarmMode)
-	if warmMode == "" {
-		return checkResolveOptions{}, fmt.Errorf("dependency warming requires an explicit network.warm_mode; use allowlist with network.warm_allowlist on public deployments, or default only on local/private deployments")
+	mode, hosts, err := verificationplan.WarmNetworkPolicy(cfg)
+	if err != nil {
+		return checkResolveOptions{}, err
 	}
-	warmResolve := resolveOptions
-	warmResolve.RequestSecrets = false
-	warmResolve.SkipWarm = false
-	warmResolve.NetworkMode = warmMode
-	warmResolve.NetworkAllowlist = strings.Join(cfg.Network.WarmAllowlist, ",")
-	return warmResolve, nil
+	resolveOptions.RequestSecrets = false
+	resolveOptions.SkipWarm = false
+	resolveOptions.NetworkMode = mode
+	resolveOptions.NetworkAllowlist = hosts
+	return resolveOptions, nil
 }

@@ -30,7 +30,7 @@ func TestSetupTreatsMakeRecipesAsOpaque(t *testing.T) {
 			writeFileForRepoMapTest(t, filepath.Join(repo, "Makefile"), "PROBE := $(shell touch detection-executed)\n"+tc.makefile)
 			writeFileForRepoMapTest(t, filepath.Join(repo, "requirements-dev.txt"), "pytest\n")
 			writeFileForRepoMapTest(t, filepath.Join(repo, "setup.mk"), "init:\n\t./custom-bootstrap\n")
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
 			if err != nil {
 				t.Fatalf("opaque Make target blocked setup: %v", err)
 			}
@@ -165,19 +165,6 @@ func TestSetupMissingPythonPreparationDoesNotBlockConfiguration(t *testing.T) {
 	}
 }
 
-func TestSetupMakeDryRunIsNotATestEntrypoint(t *testing.T) {
-	for _, command := range []string{"make -n test", "make --dry-run test", "make -q test", "make -kn test", "make --touch test"} {
-		if setupCommandRunsTests(command) {
-			t.Fatalf("%q runs no recipes but was treated as a test entrypoint", command)
-		}
-	}
-	for _, command := range []string{"make test", "make -j2 test", "make -C tests test", "make -k test"} {
-		if !setupCommandRunsTests(command) {
-			t.Fatalf("%q was not treated as a test entrypoint", command)
-		}
-	}
-}
-
 func TestSetupImportedMakeJobUsesWorkflowRuntimeOnly(t *testing.T) {
 	for _, command := range []string{"make -j2 test", "make -j 2 test", "make --jobs=2 test", "make --jobs 2 test", "make -j test"} {
 		t.Run(command, func(t *testing.T) {
@@ -186,7 +173,7 @@ func TestSetupImportedMakeJobUsesWorkflowRuntimeOnly(t *testing.T) {
 			writeFileForRepoMapTest(t, filepath.Join(repo, "requirements-dev.txt"), "pytest\n")
 			writeFileForRepoMapTest(t, filepath.Join(repo, "pyproject.toml"), "[project]\nrequires-python = '>=3.10'\n")
 			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n      - run: "+command+"\n")
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
 			if err != nil {
 				t.Fatal(err)
 			}

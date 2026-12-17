@@ -92,7 +92,3 @@ func fileContainsAny(path string, needles ...string) bool {
 	}
 	return false
 }
-
-func generatedShellSyntaxCommand() string {
-	return `bash -lc 'declare -A files=(); while IFS= read -r -d "" file; do files["$file"]=1; done < <(git ls-files -z -- "*.sh" "scripts/git-hooks/*"); while IFS= read -r -d "" file; do files["$file"]=1; done < <(git ls-files -z --others --exclude-standard -- "*.sh" "scripts/git-hooks/*"); status=0; while IFS= read -r -d "" file; do [[ -f "$file" ]] || continue; bash -n -- "$file" || status=$?; done < <(printf "%s\0" "${!files[@]}" | sort -z); exit "$status"'`
-}

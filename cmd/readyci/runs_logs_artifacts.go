@@ -41,6 +41,9 @@ func runsLogsCommand(args []string) error {
 	if *tail < 0 {
 		return cliConfigError("--tail must be non-negative", nil)
 	}
+	if *tail > preflightapi.MaxRunEventsTailLimit {
+		return cliConfigError(fmt.Sprintf("--tail must be %d or less. Omit --tail for all retained events", preflightapi.MaxRunEventsTailLimit), nil)
+	}
 	if *includeLifecycle && *tail == 0 {
 		return cliConfigError("--include-lifecycle requires --tail", nil)
 	}

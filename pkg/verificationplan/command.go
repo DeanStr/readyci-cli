@@ -223,10 +223,20 @@ func buildCommand(phases commandPhases, cachePaths, cacheKeyFiles []string, keep
 	}
 	script.WriteString("__preflight_run_phases() {\n")
 	if len(phases.Prepare) > 0 {
-		script.WriteString("  __readyci_log_phase prepare\n")
-		script.WriteString("  __preflight_prepare\n")
-		script.WriteString("  __preflight_status=$?\n")
-		script.WriteString("  if [ \"$__preflight_status\" -ne 0 ]; then return \"$__preflight_status\"; fi\n")
+		// Close the reader before authored code. A sourced script may open
+		// any descriptor and expect it to persist into the command. Open the
+		// writer only for the handoff, after prepare returns successfully.
+		script.WriteString(`  __readyci_log_phase prepare
+  exec 9<&- || return 70
+  __preflight_prepare
+  __preflight_status=$?
+  if [ "$__preflight_status" -ne 0 ]; then return "$__preflight_status"; fi
+  if [ ! -f "$__readyci_prepare_marker" ] || [ -L "$__readyci_prepare_marker" ]; then
+    echo 'readyci: prepare removed or replaced its handoff marker' >&2
+    return 70
+  fi
+  builtin printf 'ready\n' >>"$__readyci_prepare_marker" || return 70
+`)
 	}
 	script.WriteString("  __readyci_log_phase command\n")
 	if len(phases.Steps) > 0 {
@@ -252,8 +262,29 @@ func buildCommand(phases commandPhases, cachePaths, cacheKeyFiles []string, keep
 	}
 	script.WriteString("  return 0\n")
 	script.WriteString("}\n")
+	if len(phases.Prepare) > 0 {
+		// Keep the marker outside ordinary /tmp/* cleanup and hold the
+		// original reader across the whole run, including command cleanup.
+		script.WriteString(`__preflight_status=70
+if __readyci_prepare_marker=$(command -p mktemp /tmp/.readyci-prepare.XXXXXXXXXX); then
+readonly __readyci_prepare_marker
+{
+`)
+	}
 	writeCommandInvocation(&script, "__preflight_run_phases", "command", checkEnv)
 	script.WriteString("__preflight_status=$?\n")
+	if len(phases.Prepare) > 0 {
+		script.WriteString(`if [ "$__preflight_status" -eq 0 ] && { ! IFS= read -r __readyci_handoff <&9 || [ "$__readyci_handoff" != ready ]; }; then
+  echo 'readyci: prepare ended before the check command. Remove exit or exec from prepare, or run it in a child shell.' >&2
+  __preflight_status=70
+fi
+} 9<"$__readyci_prepare_marker"
+command -p rm -f -- "$__readyci_prepare_marker"
+else
+  echo 'readyci: could not create prepare marker' >&2
+fi
+`)
+	}
 	afterEntry("__preflight_status")
 	script.WriteString("__readyci_log_failure_scope \"$__preflight_status\"\n")
 	if len(phases.Steps) > 0 {

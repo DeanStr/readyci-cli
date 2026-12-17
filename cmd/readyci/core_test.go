@@ -257,6 +257,7 @@ func TestRunsAndGroupsRoutersValidateSubcommandsBeforeNetwork(t *testing.T) {
 		{name: "runs latest unexpected arg", run: func() error { return runsCommand([]string{"latest", "extra"}) }, want: "readyci runs latest"},
 		{name: "runs status missing run", run: func() error { return runsCommand([]string{"status"}) }, want: "readyci runs status"},
 		{name: "runs explain missing run", run: func() error { return runsCommand([]string{"explain"}) }, want: "readyci agent explain"},
+		{name: "runs logs oversized tail", run: func() error { return runsCommand([]string{"logs", "--tail", "360", "run"}) }, want: "--tail must be 200 or less"},
 		{name: "runs logs missing run", run: func() error { return runsCommand([]string{"logs"}) }, want: "readyci runs logs"},
 		{name: "runs artifacts missing run", run: func() error { return runsCommand([]string{"artifacts"}) }, want: "readyci runs artifacts"},
 		{name: "groups unknown", run: func() error { return groupsCommand([]string{"mystery"}) }, want: `unknown groups command "mystery"`},

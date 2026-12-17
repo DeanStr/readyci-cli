@@ -81,14 +81,13 @@ func inferredProjectTemplateWithError(cwd, projectID string) (string, []string, 
 	if projectID == "" {
 		projectID = inferProjectID(root)
 	}
-	candidates := setupImportCandidates(root, "")
-	template, err := setupDetectedTemplate(root, projectID, setupOptions{Detect: true, Profile: "remote-ci"}, candidates)
+	template, err := setupDetectedTemplate(root, projectID, setupOptions{Detect: true, Profile: "remote-ci"})
 	if err != nil {
 		return "", nil, err
 	}
 	var warnings []string
-	if selection := automaticSetupSelection(candidates); selection.Imported == nil && len(selection.NotImported) > 0 {
-		warnings = append(warnings, setupLanguageDefaultNotice(selection))
+	if setupHasWorkflows(root) {
+		warnings = append(warnings, setupLocalScope)
 	}
 	return template, warnings, nil
 }

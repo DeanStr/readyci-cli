@@ -28,13 +28,12 @@ func TestSetupConfigGenerationWritesRemoteCITemplate(t *testing.T) {
 	for _, want := range []string{
 		`project_id: "airline-project"`,
 		"checks: {}",
-		`# image: "ubuntu-24.04-ci-docker"`,
 	} {
 		if !strings.Contains(configText, want) {
 			t.Fatalf("generated config missing %q:\n%s", want, configText)
 		}
 	}
-	for _, notWant := range []string{"go-postgres", "vite-react", "apps/web/.next/cache", "playwright-report", "- .env*\n"} {
+	for _, notWant := range []string{"cache:", "artifacts:", "# image:", "go-postgres", "vite-react", "apps/web/.next/cache", "playwright-report", "- .env*\n"} {
 		if strings.Contains(configText, notWant) {
 			t.Fatalf("generated starter leaked smart detection %q:\n%s", notWant, configText)
 		}
@@ -308,8 +307,9 @@ func TestSetupConfigGenerationQuotesYAMLProjectID(t *testing.T) {
 func TestSetupReportDoesNotWriteConfigByDefault(t *testing.T) {
 	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
 	chdirCLITestRepo(t, "")
+	writeFileForRepoMapTest(t, "go.mod", "module example.test/airline\n")
 
-	report, err := buildSetupReport(setupOptions{APIURL: "https://api.readyci.test", ProjectID: "airline"})
+	report, err := buildSetupReport(setupOptions{APIURL: "https://api.readyci.test", ProjectID: "airline", Detect: true})
 	if err != nil {
 		t.Fatalf("build setup report: %v", err)
 	}
@@ -322,17 +322,8 @@ func TestSetupReportDoesNotWriteConfigByDefault(t *testing.T) {
 	if !containsString(report.Next, "readyci setup --api-url https://api.readyci.test --project airline") {
 		t.Fatalf("setup next commands = %+v, want guided setup command", report.Next)
 	}
-	if !containsString(report.Next, "readyci setup --print --detect=false") {
-		t.Fatalf("setup next commands = %+v, want inspect-only init command", report.Next)
-	}
-	if !containsString(report.Next, "export READYCI_API_URL=https://api.readyci.test READYCI_API_TOKEN='<token>'") {
-		t.Fatalf("setup next commands = %+v, want quoted token placeholder", report.Next)
-	}
-	if strings.Contains(strings.Join(report.Next, "\n"), "go test ./...") {
-		t.Fatalf("setup invented a run command without repository evidence: %+v", report.Next)
-	}
-	if !containsString(report.Next, "readyci runs latest --api-url https://api.readyci.test --project airline") {
-		t.Fatalf("setup next commands = %+v, want self-contained latest command", report.Next)
+	if len(report.Next) != 2 || !containsString(report.Next, "readyci login --api-url https://api.readyci.test") {
+		t.Fatalf("unexpected first-run commands: %v", report.Next)
 	}
 }
 
@@ -341,15 +332,15 @@ func TestSetupReportPreservesHostedAPIOverrideInNextCommands(t *testing.T) {
 	t.Setenv("READYCI_API_TOKEN", "")
 	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
 	chdirCLITestRepo(t, "")
+	writeFileForRepoMapTest(t, "go.mod", "module example.test/airline\n")
 
-	report, err := buildSetupReport(setupOptions{APIURL: "https://api.readyci.com", ProjectID: "airline"})
+	report, err := buildSetupReport(setupOptions{APIURL: "https://api.readyci.com", ProjectID: "airline", Detect: true})
 	if err != nil {
 		t.Fatalf("build setup report: %v", err)
 	}
 	for _, want := range []string{
 		"readyci setup --api-url https://api.readyci.com --project airline",
-		"export READYCI_API_URL=https://api.readyci.com READYCI_API_TOKEN='<token>'",
-		"readyci runs latest --api-url https://api.readyci.com --project airline",
+		"readyci login --api-url https://api.readyci.com",
 	} {
 		if !containsString(report.Next, want) {
 			t.Errorf("setup next commands = %+v, want %q to override ambient localhost", report.Next, want)
@@ -514,9 +505,6 @@ checks:
 	if report.Check != "touched" {
 		t.Fatalf("setup check = %q, want touched", report.Check)
 	}
-	if !containsString(report.Next, "readyci affected --check touched --dry-run") {
-		t.Fatalf("setup next commands = %+v, want touched dry-run to preserve explicit check", report.Next)
-	}
 	if !containsString(report.Next, "readyci affected --api-url https://api.readyci.test --project airline --check touched --open") {
 		t.Fatalf("setup next commands = %+v, want touched run to preserve explicit check", report.Next)
 	}
@@ -525,92 +513,25 @@ checks:
 	}
 }
 
-func TestSetupReportOnlySuggestsWarmProfileWhenItCanMatch(t *testing.T) {
+func TestSetupReportSuggestsOnlyTheSelectedCheck(t *testing.T) {
 	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
 	chdirCLITestRepo(t, "")
-	if err := os.WriteFile(".readyci.yml", []byte(`
-project_id: airline
-checks:
-  ci:
-    command: make ci
-`), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	report, err := buildSetupReport(setupOptions{APIURL: "https://api.readyci.test", ProjectID: "airline"})
-	if err != nil {
-		t.Fatalf("build setup report: %v", err)
-	}
-	if contains(report.Next, "readyci warm --profile dependencies --dry-run") {
-		t.Fatalf("setup next commands = %+v, should not suggest unmatched warm profile", report.Next)
-	}
-	if contains(report.Next, "readyci affected audit --strict --duplicates") {
-		t.Fatalf("setup next commands = %+v, should not suggest affected audit without rules/profiles", report.Next)
-	}
-
-	if err := os.WriteFile(".readyci.yml", []byte(`
-project_id: airline
+	writeFileForRepoMapTest(t, ".readyci.yml", `project_id: airline
 cache:
-  paths:
-    - node_modules
-checks:
-  ci:
-    command: make ci
-    network_mode: invalid
-`), 0o644); err != nil {
-		t.Fatalf("write invalid cached config: %v", err)
-	}
-	report, err = buildSetupReport(setupOptions{APIURL: "https://api.readyci.test", ProjectID: "airline"})
-	if err != nil {
-		t.Fatalf("build invalid cached setup report: %v", err)
-	}
-	if contains(report.Next, "readyci warm --profile dependencies --dry-run") {
-		t.Fatalf("setup next commands = %+v, should not suggest warm profile for invalid config", report.Next)
-	}
-
-	if err := os.WriteFile(".readyci.yml", []byte(`
-project_id: airline
-cache:
-  paths:
-    - node_modules
+  paths: [node_modules]
 checks:
   dependencies:
     command: pnpm install --frozen-lockfile
   ci:
     command: make ci
-`), 0o644); err != nil {
-		t.Fatalf("write cached config: %v", err)
-	}
-	report, err = buildSetupReport(setupOptions{APIURL: "https://api.readyci.test", ProjectID: "airline"})
-	if err != nil {
-		t.Fatalf("build cached setup report: %v", err)
-	}
-	if !contains(report.Next, "readyci warm --profile dependencies --dry-run") {
-		t.Fatalf("setup next commands = %+v, want warm profile suggestion", report.Next)
-	}
-	if contains(report.Next, "readyci affected audit --strict --duplicates") {
-		t.Fatalf("setup next commands = %+v, should not suggest affected audit without rules/profiles", report.Next)
-	}
-
-	if err := os.WriteFile(".readyci.yml", []byte(`
-project_id: airline
-checks:
-  ci:
-    command: make ci
 affected:
   rules:
-    - paths:
-        - "**/*.go"
-      checks:
-        - ci
-`), 0o644); err != nil {
-		t.Fatalf("write affected config: %v", err)
-	}
-	report, err = buildSetupReport(setupOptions{APIURL: "https://api.readyci.test", ProjectID: "airline"})
-	if err != nil {
-		t.Fatalf("build affected setup report: %v", err)
-	}
-	if !contains(report.Next, "readyci affected audit --strict --duplicates") {
-		t.Fatalf("setup next commands = %+v, want affected audit suggestion", report.Next)
+    - paths: ["**/*.go"]
+      checks: [ci]
+`)
+	report, err := buildSetupReport(setupOptions{APIURL: "https://api.readyci.test", ProjectID: "airline"})
+	if err != nil || len(report.Next) != 2 || !containsString(report.Next, "readyci check --api-url https://api.readyci.test --project airline --open ci") {
+		t.Fatalf("next=%v err=%v", report.Next, err)
 	}
 }
 

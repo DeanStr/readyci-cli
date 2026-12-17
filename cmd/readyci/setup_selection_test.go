@@ -119,12 +119,11 @@ func TestSetupSelectionDoesNotEvaluateMakeDuringDetection(t *testing.T) {
 	}
 }
 
-func TestSetupSelectionPrefersConcreteUpstreamTestJob(t *testing.T) {
+func TestSetupExplicitImportPreservesConcreteUpstreamTestJob(t *testing.T) {
 	repo := t.TempDir()
 	writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module example.test/fixture\n")
 	writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: go mod download\n      - run: go test -race -tags=integration ./...\n        shell: bash\n")
-	candidates := setupImportCandidates(repo, "")
-	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates)
+	template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +160,7 @@ func TestSetupSelectionDoesNotGuessPastUpstreamRequirements(t *testing.T) {
 			repo := t.TempDir()
 			writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module example.test/fixture\n")
 			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  test:\n    runs-on: ubuntu-latest\n"+tc.job+"    steps:\n"+tc.steps)
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -174,7 +173,7 @@ func TestSetupSelectionDoesNotGuessPastUpstreamRequirements(t *testing.T) {
 			if _, imported := cfg.Checks["test"]; imported || cfg.Checks["go"].Command != "go test ./..." || len(setupImportedCandidates(t, template)) != 0 {
 				t.Fatalf("guessed a command past upstream requirements:\n%s", template)
 			}
-			if !strings.Contains(template, "# Ready CI setup scope: language default only") || !strings.Contains(template, `# Not imported: "github-actions:.github/workflows/ci.yml:test"`) {
+			if !strings.Contains(template, setupLocalScope) {
 				t.Fatalf("uncovered upstream job was not reported:\n%s", template)
 			}
 		})
@@ -184,8 +183,8 @@ func TestSetupSelectionDoesNotGuessPastUpstreamRequirements(t *testing.T) {
 func TestSetupSelectionRejectsAmbiguousUpstreamTestJobs(t *testing.T) {
 	repo := t.TempDir()
 	writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test -tags=integration ./...\n")
-	_, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
-	if err == nil || !strings.Contains(err.Error(), "multiple upstream test jobs") {
+	_, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
+	if err == nil || !strings.Contains(err.Error(), "--import github-actions") {
 		t.Fatalf("ambiguous selection: %v", err)
 	}
 }
@@ -198,52 +197,9 @@ func TestSetupSelectionDoesNotDropBlockedUpstreamTestJobs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
 			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n  integration:\n    runs-on: ubuntu-latest\n    services:\n      db:\n        image: postgres:16\n    steps:\n      - run: "+tc.integrationStep+"\n")
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
-			if err == nil || template != "" || !strings.Contains(err.Error(), "multiple upstream test jobs") || !strings.Contains(err.Error(), ":integration") {
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
+			if err == nil || template != "" || !strings.Contains(err.Error(), "--import github-actions") {
 				t.Fatalf("silently selected partial upstream scope: template=%q err=%v", template, err)
-			}
-		})
-	}
-}
-
-func TestSetupCommandRunsTestsUsesActualInvocation(t *testing.T) {
-	for _, tc := range []struct {
-		command string
-		tests   bool
-	}{
-		{"python -m pip install pytest", false},
-		{"python -m pip install unittest", false},
-		{"python -c 'print(1)' -m pytest", false},
-		{"python script.py -m pytest", false},
-		{"python -m \"$MODULE\" pytest", false},
-		{"python \"$OPTION\" -m pytest", false},
-		{"python -W pytest -m pip install unittest", false},
-		{"python -m pytest -q", true},
-		{"python3 -I -W error -m unittest discover", true},
-		{"npm install test", false},
-		{"npm run build -- test", false},
-		{"npm run \"$SCRIPT\" test", false},
-		{"npm --prefix test install", false},
-		{"pnpm add test", false},
-		{"pnpm --filter test install", false},
-		{"yarn add test", false},
-		{"bun install test", false},
-		{"npm test", true},
-		{"npm --prefix web run test:unit", true},
-		{"pnpm -r test", true},
-		{"pnpm --filter web test:unit", true},
-		{"yarn --cwd web test", true},
-		{"bun run test:unit", true},
-		{"pnpm exec vitest run", true},
-		{"npm exec -- vitest run", true},
-		{"pnpm playwright test", true},
-		{"npx playwright test", true},
-		{"npm ci && npm test", true},
-		{"python -m pip install pytest && python -m pytest", true},
-	} {
-		t.Run(tc.command, func(t *testing.T) {
-			if got := setupCommandRunsTests(tc.command); got != tc.tests {
-				t.Fatalf("setupCommandRunsTests(%q) = %t, want %t", tc.command, got, tc.tests)
 			}
 		})
 	}
@@ -254,7 +210,7 @@ func TestSetupSelectionDoesNotImportDependencyInstallationAsTests(t *testing.T) 
 		t.Run(command, func(t *testing.T) {
 			repo := t.TempDir()
 			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "+command+"\n")
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
 			if err == nil || template != "" {
 				t.Fatalf("dependency install became an automatic test job: template=%q err=%v", template, err)
 			}
@@ -282,6 +238,8 @@ func TestSetupSelectionRejectsMissingAndConditionalMakeRules(t *testing.T) {
 	}{
 		{"missing target", "all:\n\tgo build ./...\n", "make test", true},
 		{"nested target cannot satisfy root", "test:\n\tgo test ./...\n", "make test", true},
+		{"conditional gmake target", "ifdef ENABLE_TESTS\ntest:\n\tgo test ./...\nendif\n", "gmake test", true},
+		{"declared gmake target", "test:\n\tgo test ./...\n", "gmake test", false},
 		{"conditional target", "ifdef ENABLE_TESTS\ntest:\n\tgo test ./...\nendif\n", "make test", true},
 		{"variable body", "define GENERATED\ntest:\n\tgo test ./...\nendef\n", "make test", true},
 		{"declared target", "test:\n\tgo test ./...\n", "make test", false},

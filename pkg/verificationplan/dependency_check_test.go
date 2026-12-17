@@ -145,3 +145,19 @@ func TestDependencyCheckRejectsInvalidReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestWarmNetworkRequiresItsOwnAllowlist(t *testing.T) {
+	cfg := config.DefaultProjectConfig()
+	cfg.Network = config.NetworkConfig{WarmMode: "allowlist", Mode: "allowlist", Allowlist: []string{"example.org"}}
+	cfg.Checks = map[string]config.CheckConfig{
+		"dependencies": {Command: "echo install", NetworkMode: "allowlist", NetworkAllowlist: []string{"example.org"}},
+		"test":         {Command: "echo test"},
+	}
+	consumer, err := ResolveCheck("test", cfg, ResolveOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DependencyWarmPlansForChecks(cfg, []CheckPlan{consumer}, ResolveOptions{}); err == nil || !strings.Contains(err.Error(), "network.warm_allowlist") {
+		t.Fatalf("missing warm profile inherited another policy: %v", err)
+	}
+}

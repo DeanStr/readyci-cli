@@ -3,17 +3,102 @@ package main
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/DeanStr/readyci-cli/internal/api"
 	"github.com/DeanStr/readyci-cli/pkg/config"
 )
 
+// Preview, printing and writing all use the same local proposal. Worker
+// availability never changes the chosen command.
+func proposeSetupConfig(root, projectID string, options setupOptions) (setupReport, error) {
+	var report setupReport
+	var template string
+	var err error
+	switch {
+	case options.ApprovedProposal != nil:
+		report.ImportScope = options.ApprovedProposal.ImportScope
+		report.ProposedConfig = options.ApprovedProposal.ProposedConfig
+		report.generatedItems = options.ApprovedProposal.generatedItems
+		return report, nil
+	case options.ImportSource != "" || options.ImportCandidate != "":
+		all := setupImportCandidates(root, "", options.RuntimePins)
+		candidates := filterSetupImportCandidates(all, options.ImportSource)
+		if options.ImportCandidate == "" {
+			report.ImportCandidates = candidates
+			for _, candidate := range candidates {
+				if len(candidate.Unsupported) != 0 {
+					continue
+				}
+				if _, err := selectSetupImport(candidate.ID, candidates); err == nil {
+					report.SelectionStatus = "available"
+					report.SelectionReason = "Select one command with --candidate ID."
+					return report, nil
+				}
+			}
+			report.SelectionStatus = "configuration_required"
+			report.SelectionReason = "All matching commands require manual configuration. Write a check in .readyci.yml."
+			if len(candidates) == 0 {
+				report.SelectionReason = "No matching commands found. Write a check in .readyci.yml."
+			}
+			report.Warnings = append(report.Warnings, report.SelectionReason)
+			return report, nil
+		}
+		candidate, err := selectSetupImport(options.ImportCandidate, candidates)
+		if err != nil {
+			return report, err
+		}
+		report.ImportScope = selectedSetupImportScope(*candidate, all)
+	case options.Detect:
+		proposal, err := setupDetectedProposal(root, projectID, options)
+		if err != nil {
+			return report, err
+		}
+		template, report.generatedItems = proposal.template, proposal.items
+		if (template == "" || proposal.pnpmTest != "") && setupHasWorkflows(root) {
+			report.ImportScope = setupWorkflowTest(root, proposal.pnpmTest)
+		}
+		if template == "" && report.ImportScope == nil {
+			return report, setupNoEntrypointError()
+		}
+	case options.WriteHelpers:
+		template = remoteCIProjectTemplateWithStandardHelpers(projectID, options.Image, options.Profile)
+	default:
+		template = remoteCIProjectTemplate(projectID, options.Image)
+	}
+	if report.ImportScope != nil {
+		template, report.generatedItems = setupImportedProposal(root, options, projectID, report.ImportScope.Selected)
+		template = appendSetupImportScope(template, report.ImportScope)
+	}
+	report.ProposedConfig, err = applySetupNetworkPolicy(template, options)
+	return report, err
+}
+
+// Commands and sync paths are relative to the uploaded Git root.
+func setupProposalRoot() (string, error) {
+	root, err := inferenceRoot(".")
+	if err != nil {
+		return "", err
+	}
+	repo, err := os.Stat(root)
+	if err != nil {
+		return "", err
+	}
+	cwd, err := os.Stat(".")
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(repo, cwd) {
+		return "", cliConfigError("run readyci setup from the repository root to generate a configuration", nil)
+	}
+	return root, nil
+}
+
 func buildSetupReport(options setupOptions) (setupReport, error) {
 	cfg, configPath, err := config.LoadProjectConfig(".")
-	configLoadErr := err
+	savedConfig, configLoadErr := cfg, err
 	if err != nil {
 		if configPath == "" {
 			return setupReport{}, err
@@ -27,16 +112,6 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 	if err := validateControlFreeValue("project_id", projectID); err != nil {
 		return setupReport{}, err
 	}
-	var written []string
-	configGenerated := false
-	var candidates []repoImportCandidate
-	var scopeCandidates []repoImportCandidate
-	importScope := options.ImportScope
-	languageDefaultNotice := ""
-	if options.Detect && (configPath == "" || options.Force) {
-		scopeCandidates = setupImportCandidates(".", "", options.RuntimePins)
-		candidates = filterSetupImportCandidates(scopeCandidates, options.ImportSource)
-	}
 	if (options.ImportSource != "" || options.ImportCandidate != "") && configPath != "" && !options.Force {
 		return setupReport{}, cliConfigError("import selection would replace existing configuration; use --force after reviewing it", nil)
 	}
@@ -46,87 +121,62 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 	if len(options.RuntimePins) > 0 && configPath != "" && !options.Force {
 		return setupReport{}, cliConfigError("--runtime selects generated workflow runtimes; use --force to review regeneration of existing configuration", nil)
 	}
-	if options.ImportCandidate != "" && options.ConfigTemplate == nil {
-		candidate, err := selectSetupImport(options, candidates, nil, io.Discard, true)
+	var report setupReport
+	if configPath == "" || options.Force {
+		root, err := setupProposalRoot()
 		if err != nil {
 			return setupReport{}, err
 		}
-		importScope = selectedSetupImportScope(*candidate, scopeCandidates)
-		template := setupImportedTemplateWithScope(".", options, projectID, *candidate, scopeCandidates)
-		options.ConfigTemplate = &template
-	}
-	if options.ConfigTemplate == nil && options.ImportSource == "" && (configPath == "" || options.Force) {
-		if options.Detect {
-			// An unresolved import remains an inventory for guided selection.
-			// Writing still requires a concrete template and rejects ambiguity.
-			if detected, detectionErr := setupDetectedTemplate(".", projectID, options, candidates); detectionErr == nil {
-				options.ConfigTemplate = &detected
-				if selection := setupSelectedImport(".", projectID, options, candidates); selection.Imported != nil {
-					importScope = selectedSetupImportScope(*selection.Imported, scopeCandidates)
-				} else if len(selection.NotImported) > 0 {
-					languageDefaultNotice = setupLanguageDefaultNotice(selection)
-				}
+		report, err = proposeSetupConfig(root, projectID, options)
+		if err != nil {
+			if options.WriteConfig || options.ImportCandidate != "" || !options.Detect {
+				return setupReport{}, err
 			}
-		} else if len(options.NetworkAllowlist) > 0 {
-			template := remoteCIProjectTemplateWithProfile(projectID, options.Image, options.Profile)
-			options.ConfigTemplate = &template
+			report.SelectionStatus = "configuration_required"
+			report.SelectionReason = err.Error()
+			report.Warnings = append(report.Warnings, err.Error())
 		}
 	}
-	// Preview resolves the same concrete configuration as writing it. Keep the
-	// actual file status missing while exposing the selected checks and running
-	// capability checks against the reviewed proposal.
-	if options.ConfigTemplate != nil {
-		template, err := applySetupNetworkPolicy(*options.ConfigTemplate, options)
-		if err != nil {
-			return setupReport{}, err
-		}
-		options.ConfigTemplate = &template
-		proposed, err := config.ParseProjectConfig([]byte(*options.ConfigTemplate), "proposed imported configuration")
+	if report.ProposedConfig != "" {
+		proposed, err := config.ParseProjectConfig([]byte(report.ProposedConfig), "proposed configuration")
 		if err != nil {
 			return setupReport{}, err
 		}
 		if err := validateProjectConfig(proposed); err != nil {
 			return setupReport{}, err
 		}
-		if err := validateGuidedSetupCheck(options.CheckName, sortedCheckNames(proposed.Checks)); err != nil {
-			return setupReport{}, err
+		// --detect=false permits an empty scaffold for manual editing.
+		if options.Detect || options.CheckName != "" {
+			if err := validateGuidedSetupCheck(options.CheckName, sortedCheckNames(proposed.Checks)); err != nil {
+				return setupReport{}, err
+			}
 		}
 		cfg = proposed
-		configLoadErr = nil
-	}
-	if options.WriteConfig && options.ImportSource != "" && options.ConfigTemplate == nil {
-		return setupReport{}, cliConfigError("--write-config with --import requires --candidate ID", nil)
 	}
 	if options.WriteConfig && (configPath == "" || options.Force) {
-		var template string
-		if options.ConfigTemplate != nil {
-			template = *options.ConfigTemplate
-		} else {
-			template = remoteCIProjectTemplateWithProfile(projectID, options.Image, options.Profile)
-			if options.Detect {
-				template, err = setupDetectedTemplate(".", projectID, options, candidates)
-				if err != nil {
-					return setupReport{}, err
-				}
-			} else if options.WriteHelpers {
-				template = remoteCIProjectTemplateWithStandardHelpers(projectID, options.Image, options.Profile)
-			}
+		if report.ProposedConfig == "" {
+			return setupReport{}, cliConfigError("writing an imported check requires --candidate ID", nil)
 		}
 		writePath, err := initConfigPath(options.Force)
 		if err != nil {
 			return setupReport{}, err
 		}
-		template, err = applySetupNetworkPolicy(template, options)
+		if err := writeSetupConfig(writePath, report.ProposedConfig, options.Force); err != nil {
+			return setupReport{}, err
+		}
+		// Preserve the exact bytes that were approved across account and
+		// capability requests, including when setup runs non-interactively.
+		saved, err := readSetupConfigState()
 		if err != nil {
 			return setupReport{}, err
 		}
-		if err := writeSetupConfig(writePath, template, options.Force); err != nil {
-			return setupReport{}, err
+		if !sameFilepath(saved.selected, writePath) || string(saved.files[saved.selected].data) != report.ProposedConfig {
+			return setupReport{}, cliConfigError("configuration changed during setup; run readyci setup again to review it", nil)
 		}
-		written = append(written, writePath)
-		configGenerated = true
+		report.savedState = &saved
+		report.Written = append(report.Written, writePath)
 		cfg, configPath, err = config.LoadProjectConfig(".")
-		configLoadErr = err
+		savedConfig, configLoadErr = cfg, err
 		if err != nil {
 			return setupReport{}, err
 		}
@@ -135,27 +185,20 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 		}
 	}
 
-	report := setupReport{
-		APIURL:           normalizeAPIURL(options.APIURL),
-		ProjectID:        projectID,
-		Check:            strings.TrimSpace(options.CheckName),
-		Checks:           sortedCheckNames(cfg.Checks),
-		Written:          append([]string(nil), written...),
-		ImportCandidates: candidates,
-		ImportScope:      importScope,
-		RuntimePins:      copyStringMap(options.RuntimePins),
-		scopeCandidates:  scopeCandidates,
-		configGenerated:  configGenerated,
-	}
-	if options.ConfigTemplate != nil {
-		report.ProposedConfig = *options.ConfigTemplate
+	report.APIURL = normalizeAPIURL(options.APIURL)
+	report.ProjectID = projectID
+	report.Check = strings.TrimSpace(options.CheckName)
+	report.Checks = sortedCheckNames(cfg.Checks)
+	report.RuntimePins = copyStringMap(options.RuntimePins)
+	if report.ProposedConfig != "" {
+		report.unsavedProposal = !options.WriteConfig
 		report.SelectionStatus = "selected"
-		report.SelectionReason = "Generated configuration is proposed; review the selected checks and network access."
-		if importScope != nil {
-			report.SelectionReason = importScope.Coverage
-		} else if languageDefaultNotice != "" {
-			report.SelectionReason = languageDefaultNotice
-			report.Warnings = append(report.Warnings, languageDefaultNotice)
+		report.SelectionReason = "Review the commands and network access."
+		if report.ImportScope != nil {
+			report.SelectionReason = report.ImportScope.Coverage
+		} else if options.Detect && setupHasWorkflows(".") {
+			report.SelectionReason = setupLocalScope
+			report.Warnings = append(report.Warnings, setupLocalScope)
 		}
 	}
 
@@ -163,22 +206,12 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 	if configLoadErr != nil {
 		configErr = configLoadErr
 	} else if configPath != "" {
-		configErr = validateProjectConfigForConfigPath(cfg, configPath)
+		configErr = validateProjectConfigForConfigPath(savedConfig, configPath)
 	}
 	report.configError = configErr
 	switch {
 	case configPath == "":
 		report.ConfigStatus = "missing"
-		report.Warnings = append(report.Warnings, "no .readyci.yml found")
-		if options.Detect && options.ConfigTemplate == nil {
-			if _, err := setupDetectedTemplate(".", projectID, options, candidates); err != nil {
-				report.SelectionStatus = "configuration_required"
-				report.SelectionReason = err.Error()
-				report.Warnings = append(report.Warnings, err.Error())
-			} else {
-				report.SelectionStatus = "available"
-			}
-		}
 	case configErr != nil:
 		report.ConfigPath = configPath
 		report.ConfigStatus = "invalid"
@@ -187,11 +220,24 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 		report.ConfigPath = configPath
 		report.ConfigStatus = "ok"
 	}
-	if report.Check == "" {
-		report.Check = preferredSetupCheck(report.Checks)
+	switch {
+	case len(report.Checks) == 0 && (report.ProposedConfig != "" || report.ConfigStatus == "ok" && report.SelectionStatus == ""):
+		report.SelectionStatus = "configuration_required"
+		report.SelectionReason = "Define a test check in " + defaultString(report.ConfigPath, ".readyci.yml") + " before running setup."
+		report.Warnings = append(report.Warnings, report.SelectionReason)
+		report.Check = ""
+	case report.SelectionStatus == "available" || report.SelectionStatus == "configuration_required":
+		// A replacement inventory has no selected check, even when the file
+		// being replaced contains a runnable check.
+		report.Check = ""
+	case report.Check == "":
+		report.Check = preferredSetupCheck(cfg, report.Checks)
+		if report.Check == "" && len(report.Checks) > 0 {
+			report.SelectionStatus = "configuration_required"
+			report.SelectionReason = "Only dependency installers are configured. Add a test check or select an installer explicitly with --check NAME."
+			report.Warnings = append(report.Warnings, report.SelectionReason)
+		}
 	}
-	report.warmProfileAvailable = report.ConfigStatus == "ok" && setupWarmProfileAvailable(cfg)
-	report.affectedAuditAvailable = report.ConfigStatus == "ok" && setupAffectedAuditAvailable(cfg)
 	if report.ConfigStatus == "ok" || report.ProposedConfig != "" {
 		if warning := sharedSourceScopeWarning(cfg); warning != "" {
 			report.Warnings = append(report.Warnings, warning)
@@ -244,78 +290,107 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 			report.Warnings = append(report.Warnings, "account check failed: "+err.Error())
 		}
 	}
+	report.config = cfg
 	reconcileSetupEnvironment(options, cfg, &report)
-	report.Next = setupNextCommands(report)
+	if report.savedState != nil {
+		if err := report.savedState.verify(); err != nil {
+			return setupReport{}, err
+		}
+	}
+	report.Next = setupNextCommands(report, options)
 	return report, nil
 }
 
-func preferredSetupCheck(checks []string) string {
+func preferredSetupCheck(cfg config.ProjectConfig, checks []string) string {
 	for _, candidate := range []string{"affected", "touched", "ci", "test", "web", "go", "rust", "staged"} {
-		if containsString(checks, candidate) {
+		if containsString(checks, candidate) && !config.IsDependencyCheck(cfg, candidate) {
 			return candidate
 		}
 	}
-	if len(checks) > 0 {
-		return checks[0]
+	for _, name := range checks {
+		if !config.IsDependencyCheck(cfg, name) {
+			return name
+		}
 	}
 	return ""
 }
 
-func setupNextCommands(report setupReport) []string {
+func setupPositionalCheck(name string) string {
+	if strings.HasPrefix(name, "-") {
+		return "-- " + shellQuoteArg(name)
+	}
+	return shellQuoteArg(name)
+}
+
+func (report setupReport) generatedNetworkPolicy(options setupOptions) bool {
+	return report.ProposedConfig != "" && (options.Profile == "strict" || len(options.NetworkAllowlist) > 0)
+}
+
+func setupExecutionFlags(report setupReport, options setupOptions) string {
+	command := apiURLFlag(report.APIURL) + " --project " + shellQuoteArg(report.ProjectID)
+	if report.generatedNetworkPolicy(options) {
+		// Resolution can fail before the environment report has a plan.
+		// The generated policy is already validated and applies to all checks.
+		network := report.config.Network
+		// Explicitly clear any ambient allowlist for an offline run.
+		command += " --network-mode " + network.Mode + " --network-allowlist="
+		if len(network.Allowlist) > 0 {
+			command += shellQuoteArg(strings.Join(network.Allowlist, ","))
+		}
+	}
+	return command
+}
+
+func setupCheckInvocation(report setupReport, options setupOptions, flags string) string {
+	return "readyci check" + setupExecutionFlags(report, options) + flags + " " + setupPositionalCheck(report.Check)
+}
+
+func setupNextCommands(report setupReport, options setupOptions) []string {
 	var commands []string
 	apiFlag := apiURLFlag(report.APIURL)
-	if report.ConfigStatus == "missing" {
-		if report.ImportScope != nil {
-			commands = append(commands, "readyci setup"+apiFlag+" --project "+shellQuoteArg(report.ProjectID)+" --candidate "+shellQuoteArg(report.ImportScope.Selected.ID)+setupRuntimePinNextFlags(report.RuntimePins)+setupNetworkNextFlags(report.Environment)+" --write-config")
-		} else {
-			commands = append(commands, "readyci setup"+apiFlag+" --project "+shellQuoteArg(report.ProjectID)+setupRuntimePinNextFlags(report.RuntimePins)+setupNetworkNextFlags(report.Environment))
-			commands = append(commands, "readyci setup --print --detect=false")
+	policy := " --project " + shellQuoteArg(report.ProjectID)
+	if options.Profile == "strict" {
+		policy += " --profile strict"
+	}
+	if options.Image != "" {
+		policy += " --image " + shellQuoteArg(options.Image)
+	}
+	if len(options.NetworkAllowlist) > 0 {
+		policy += " --network-allowlist " + shellQuoteArg(strings.Join(options.NetworkAllowlist, ","))
+	}
+	if report.SelectionStatus == "configuration_required" {
+		if report.ConfigStatus == "ok" && len(report.Checks) == 0 && !report.unsavedProposal {
+			return []string{"readyci config validate"}
 		}
+		return []string{"readyci setup --print --detect=false" + policy}
+	}
+	if report.ConfigStatus == "invalid" && !report.unsavedProposal {
+		return []string{"readyci config validate"}
 	}
 	if report.AuthStatus != "ok" {
 		commands = append(commands, "readyci login"+apiFlag)
-		commands = append(commands, readyCIAPIEnvCommand(report.APIURL, "<token>"))
 	}
-	doctor := "readyci doctor" + apiFlag + " --project " + shellQuoteArg(report.ProjectID)
-	if report.Check != "" {
-		doctor += " --check " + shellQuoteArg(report.Check)
+	setup := "readyci setup" + apiFlag + policy
+	if options.Force && report.ConfigPath != "" {
+		setup += " --force"
 	}
-	commands = append(commands, doctor)
-	if report.affectedAuditAvailable {
-		commands = append(commands, "readyci affected audit --strict --duplicates")
+	if options.CheckName != "" {
+		setup += " --check " + shellQuoteArg(options.CheckName)
 	}
-	if len(report.Checks) > 0 && report.warmProfileAvailable {
-		commands = append(commands, "readyci warm --profile dependencies --dry-run")
+	setup += setupRuntimePinNextFlags(report.RuntimePins)
+	switch {
+	case report.SelectionStatus == "available":
+		commands = append(commands, setup+" --candidate ID")
+	case report.ImportScope != nil && !options.WriteConfig:
+		commands = append(commands, setup+" --candidate "+shellQuoteArg(report.ImportScope.Selected.ID)+" --write-config")
+	case report.ConfigStatus == "missing" || report.ProposedConfig != "" && !options.WriteConfig:
+		commands = append(commands, setup)
+	case report.Check == "affected" || report.Check == "touched":
+		commands = append(commands, "readyci affected"+setupExecutionFlags(report, options)+" --check "+report.Check+" --open")
+	case report.Check != "":
+		commands = append(commands, setupCheckInvocation(report, options, " --open"))
 	}
-	if report.Check != "" {
-		if report.Check == "affected" {
-			commands = append(commands,
-				"readyci affected --dry-run",
-				"readyci affected"+apiFlag+" --project "+shellQuoteArg(report.ProjectID)+" --open",
-			)
-		} else if report.Check == "touched" {
-			commands = append(commands,
-				"readyci affected --check touched --dry-run",
-				"readyci affected"+apiFlag+" --project "+shellQuoteArg(report.ProjectID)+" --check touched --open",
-			)
-		} else {
-			commands = append(commands,
-				"readyci check --dry-run "+shellQuoteArg(report.Check),
-				"readyci check"+apiFlag+" --project "+shellQuoteArg(report.ProjectID)+" --open "+shellQuoteArg(report.Check),
-			)
-		}
-	}
-	commands = append(commands, "readyci runs latest"+apiFlag+" --project "+shellQuoteArg(report.ProjectID))
 	return commands
-}
-
-func setupWarmProfileAvailable(cfg config.ProjectConfig) bool {
-	_, err := warmCheckNames(cfg, "", "dependencies")
-	return err == nil
-}
-
-func setupAffectedAuditAvailable(cfg config.ProjectConfig) bool {
-	return len(cfg.Affected.Rules) > 0 || len(cfg.Affected.Profiles) > 0
 }
 
 func apiURLFlag(apiURL string) string {
@@ -341,25 +416,12 @@ func readyCIAPIEnvCommand(apiURL, token string) string {
 }
 
 func printSetupReport(report setupReport) {
-	fmt.Println("setup: readyci")
-	fmt.Printf("api_url: %s\n", report.APIURL)
-	fmt.Printf("project_id: %s\n", report.ProjectID)
-	fmt.Printf("config: %s\n", defaultString(report.ConfigPath, report.ConfigStatus))
-	fmt.Printf("auth: %s\n", report.AuthStatus)
-	if report.TeamID != "" {
-		fmt.Printf("team_id: %s\n", report.TeamID)
-	}
-	if report.PlanID != "" {
-		fmt.Printf("plan: %s\n", report.PlanID)
-	}
+	fmt.Printf("Project %s · config %s · auth %s\n", report.ProjectID, defaultString(report.ConfigPath, report.ConfigStatus), report.AuthStatus)
 	if report.Check != "" {
-		fmt.Printf("first_check: %s\n", report.Check)
+		fmt.Printf("Check %s\n", report.Check)
 	}
-	if len(report.Checks) > 0 {
-		fmt.Printf("checks: %s\n", strings.Join(report.Checks, ","))
-	}
-	if report.SelectionStatus != "" {
-		fmt.Printf("selection: %s\n", report.SelectionStatus)
+	if report.SelectionStatus == "available" {
+		fmt.Println(report.SelectionReason)
 	}
 	if report.ImportScope != nil {
 		fmt.Printf("selected_candidate: %s\n", report.ImportScope.Selected.ID)
@@ -367,11 +429,8 @@ func printSetupReport(report setupReport) {
 			fmt.Printf("selected_matrix: %s\n", matrix)
 		}
 		fmt.Printf("scope: %s\n", report.ImportScope.Coverage)
-		for _, note := range report.ImportScope.Selected.RuntimeNotes {
-			fmt.Printf("runtime_review: %s\n", note)
-		}
-		for _, notice := range setupUserRuntimePinNotices(report.ImportScope.Selected.RuntimePins) {
-			fmt.Printf("runtime_pin: %s\n", notice)
+		for _, requirement := range report.ImportScope.Selected.Requirements {
+			fmt.Printf("  review: %s\n", requirement)
 		}
 		for _, omitted := range report.ImportScope.Omitted {
 			fmt.Printf("not_imported: %s\n", omitted.ID)
@@ -383,10 +442,12 @@ func printSetupReport(report setupReport) {
 			}
 		}
 	}
-	if report.ProposedConfig != "" && report.ConfigStatus == "missing" {
-		fmt.Printf("proposed_configuration:\n%s\n", report.ProposedConfig)
+	if report.ProposedConfig != "" && len(report.Written) == 0 {
+		printSetupCommands(os.Stdout, report.config)
 	}
-	printSetupEnvironment(report.Environment)
+	if report.Check != "" || report.ConfigStatus == "ok" {
+		printSetupEnvironment(report.Environment)
+	}
 	if readiness := setupMilestoneSummary(report); readiness != "" {
 		fmt.Printf("readiness: %s\n", readiness)
 	}

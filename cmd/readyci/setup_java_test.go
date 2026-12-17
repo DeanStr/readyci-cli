@@ -47,39 +47,13 @@ func TestWorkflowImportTranslatesSetupJava(t *testing.T) {
 				}
 				return
 			}
-			if unsupported != "" || job.RuntimeRequirements["java"] != tc.requirement || !job.TestEntrypoint || job.ScopeUnknown {
-				t.Fatalf("setup-java was not translated: unsupported=%q requirements=%v test=%v scopeUnknown=%v", unsupported, job.RuntimeRequirements, job.TestEntrypoint, job.ScopeUnknown)
+			if unsupported != "" || job.RuntimeRequirements["java"] != tc.requirement || job.ScopeUnknown {
+				t.Fatalf("setup-java was not translated: unsupported=%q requirements=%v scopeUnknown=%v", unsupported, job.RuntimeRequirements, job.ScopeUnknown)
 			}
 			if !strings.Contains(strings.Join(job.Requirements, "; "), "is satisfied by the image's OpenJDK build of the requested Java version") {
 				t.Fatalf("distribution substitution was not disclosed: %v", job.Requirements)
 			}
 		})
-	}
-}
-
-func TestSetupRecognizesMavenAndGradleTestInvocations(t *testing.T) {
-	for command, tests := range map[string]bool{
-		"mvn test":                             true,
-		"mvn -B verify javadoc:jar":            true,
-		"./mvnw -B clean install":              true,
-		"mvn package":                          true,
-		"mvn check":                            true,
-		"mvn -B install -DskipTests":           false,
-		"./mvnw install -U -DskipTests=true":   false,
-		"mvn package -Dmaven.test.skip=true":   false,
-		"mvn compile":                          false,
-		"mvn dependency:go-offline":            false,
-		"./gradlew build --warning-mode all":   true,
-		"./gradlew check":                      true,
-		"gradle test":                          true,
-		"./gradlew build -x test":              false,
-		"./gradlew clean publishToMavenLocal":  false,
-		"./gradlew assemble":                   false,
-		"./gradlew build --exclude-task check": false,
-	} {
-		if got := setupCommandRunsTests(command); got != tests {
-			t.Errorf("setupCommandRunsTests(%q) = %v, want %v", command, got, tests)
-		}
 	}
 }
 
@@ -102,26 +76,15 @@ func TestSetupImportsAGradleWrapperJavaMatrixVariant(t *testing.T) {
 	if selected == nil {
 		t.Fatalf("JDK 21 variant was not inventoried: %+v", candidates)
 	}
-	if problems := strings.Join(append(selected.Unsupported, selected.AutomaticUnsupported...), "; "); problems != "" || selected.ScopeUnknown || !selected.TestEntrypoint {
-		t.Fatalf("JDK 21 variant is not importable: problems=%q scopeUnknown=%v test=%v", problems, selected.ScopeUnknown, selected.TestEntrypoint)
+	if problems := strings.Join(append(selected.Unsupported, selected.AutomaticUnsupported...), "; "); problems != "" || selected.ScopeUnknown {
+		t.Fatalf("JDK 21 variant is not importable: problems=%q scopeUnknown=%v", problems, selected.ScopeUnknown)
 	}
-	// Zero-config setup offers the variants to the runner in matrix order and
-	// imports the first one admitted, here the image's JDK 21.
-	var asked []string
-	options := setupOptions{Profile: "remote-ci", variantAdmission: func(template, check string) (bool, bool) {
-		cfg, err := config.ParseProjectConfig([]byte(template), "variant")
-		if err != nil {
-			t.Fatal(err)
-		}
-		asked = append(asked, cfg.Checks[check].RuntimeRequirements["java"])
-		return cfg.Checks[check].RuntimeRequirements["java"] == "21", true
-	}}
-	template, err := setupDetectedTemplate(repo, "fixture", options, candidates)
+	template, err := explicitTestTemplate(repo, selected.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(asked, []string{"17", "21"}) || !reflect.DeepEqual(setupImportedCandidates(t, template), []string{selected.ID}) {
-		t.Fatalf("admission asked %q and imported %v, want the JDK 21 variant:\n%s", asked, setupImportedCandidates(t, template), template)
+	if !reflect.DeepEqual(setupImportedCandidates(t, template), []string{selected.ID}) {
+		t.Fatal(template)
 	}
 	cfg, err := config.ParseProjectConfig([]byte(template), "java variant")
 	if err != nil {
@@ -156,7 +119,7 @@ func TestSetupImportsAMavenVerifyJob(t *testing.T) {
 	repo := t.TempDir()
 	writeFileForRepoMapTest(t, filepath.Join(repo, "pom.xml"), "<project/>\n")
 	writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/build.yml"), "on: [push, pull_request]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v5\n        with:\n          distribution: temurin\n          java-version: '21'\n          cache: maven\n      - run: mvn verify javadoc:jar\n  package:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v5\n        with:\n          distribution: temurin\n          java-version: '21'\n      - run: mvn -B package -DskipTests\n")
-	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+	template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/build.yml:build")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +153,7 @@ func TestSetupInfersOracleJavadocAccessForSelectedMavenBuild(t *testing.T) {
   <executions><execution><goals><goal>jar</goal></goals></execution></executions>
 </plugin></plugins></build></project>`)
 			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/build.yml"), "on: [push, pull_request]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v5\n        with:\n          distribution: temurin\n          java-version: '21'\n      - run: "+tc.command+"\n")
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/build.yml:build")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,7 +181,8 @@ func TestWorkflowImportExcludesRemoteJavaPublication(t *testing.T) {
 		"mvn -B verify":                       false,
 	} {
 		job := repoWorkflowJob{Name: "build", Commands: []string{command}}
-		if got := isOperationalWorkflowJob(repoWorkflowMap{Path: ".github/workflows/ci.yml"}, job); got != operational {
+		var review workflowShellReview
+		if got := review.isOperationalWorkflowJob(repoWorkflowMap{Path: ".github/workflows/ci.yml"}, job); got != operational {
 			t.Errorf("isOperationalWorkflowJob(%q) = %v, want %v", command, got, operational)
 		}
 	}

@@ -2,52 +2,186 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // Detection is a static source inspection. Never execute repository Makefiles,
 // scripts, package managers, or workflow actions to discover a command.
-func setupDetectedTemplate(root, projectID string, options setupOptions, candidates []repoImportCandidate) (string, error) {
-	selection := setupSelectedImport(root, projectID, options, candidates)
-	if selection.Imported != nil {
-		template := setupImportedTemplateWithScope(root, options, projectID, *selection.Imported, candidates)
-		return applySetupNetworkPolicy(template, options)
+func setupDetectedTemplate(root, projectID string, options setupOptions) (string, error) {
+	proposal, err := setupDetectedProposal(root, projectID, options)
+	if err == nil && proposal.template == "" {
+		err = setupNoEntrypointError()
 	}
-	if len(options.RuntimePins) > 0 {
-		return "", cliConfigError("--runtime requires a matching imported workflow runtime; inspect readyci setup --preview --json and select --candidate ID", nil)
+	return proposal.template, err
+}
+
+func setupDetectedProposal(root, projectID string, options setupOptions) (setupRootProposal, error) {
+	makeMap, err := setupRootMake(root)
+	if err != nil {
+		return setupRootProposal{}, err
 	}
-	if err := validateSetupRootMakeTestScope(root); err != nil {
-		return "", err
+	proposal, err := renderRootProjectTemplate(root, projectID, options.Image, options.Profile, options.WriteHelpers, makeMap)
+	if proposal.template != "" && setupHasWorkflows(root) {
+		proposal.template += "\n# " + setupLocalScope + "\n"
 	}
-	if template, ok := basicDetectedProjectTemplate(root, projectID, options.Image, options.Profile, false); ok {
-		if options.WriteHelpers {
-			template, _ = basicDetectedProjectTemplate(root, projectID, options.Image, options.Profile, true)
+	return proposal, err
+}
+
+func setupNoEntrypointError() error {
+	return cliConfigError("configuration required: no supported root test entrypoint was found. Write .readyci.yml with the repository's test command or inspect jobs with readyci setup --preview --import github-actions", nil)
+}
+
+// Setup can propose one Linux run of a single upstream test job. Keep
+// implicit check inference local and never choose a command by worker state.
+func setupWorkflowTest(root, pnpmTest string) *setupImportScope {
+	if info, err := os.Lstat(filepath.Join(root, ".github")); err != nil || !info.IsDir() {
+		return nil
+	}
+	all := setupImportCandidates(root, "github-actions")
+	var selected repoImportCandidate
+	var parent string
+	for _, c := range all {
+		if c.changeJobOrder == 0 || (c.Name != "test" && c.Name != "tests" && !(pnpmTest != "" && c.Name == "build")) {
+			continue
 		}
-		template = appendSetupLanguageDefaultScope(template, selection)
-		return applySetupNetworkPolicy(template, options)
+		id := defaultString(c.ParentJobID, c.ID)
+		if parent != "" && parent != id {
+			return nil
+		}
+		parent = id
+		if c.ScopeUnknown || len(c.Unsupported)+len(c.AutomaticUnsupported)+len(c.Unresolved) > 0 || !setupTestRow(c, pnpmTest) {
+			continue
+		}
+		if selected.ID == "" || c.changeJobOrder < selected.changeJobOrder {
+			selected = c
+		}
 	}
-	if selection.Reason != "" {
-		return "", cliConfigError("configuration required: "+selection.Reason+"; or use readyci setup --print --detect=false to configure the repository's documented tests", nil)
+	if selected.ID == "" {
+		return nil
 	}
-	return "", cliConfigError("configuration required: no supported root test entrypoint was found; inspect readyci setup --preview --json and select --candidate ID, or use readyci setup --print --detect=false to configure the repository's documented tests", nil)
+	return selectedSetupImportScope(selected, all)
+}
+
+var setupJavaTest = regexp.MustCompile(`^(?:\./gradlew (?:test|check)|(?:mvn|\./mvnw)(?: -[BXq])* (?:test|verify)(?: -[BXq]| --file pom\.xml)*)$`)
+var setupPythonTest = regexp.MustCompile(`^(?:uv run(?: --(?:locked|no-default-groups|group [\w-]+))* )?tox run$`)
+
+func setupTestRow(c repoImportCandidate, pnpmTest string) bool {
+	for _, dir := range c.WorkingDirectories {
+		if dir != "" && dir != "." {
+			return false
+		}
+	}
+	if pnpmTest != "" {
+		for key := range c.Matrix {
+			if key != "node-version" && key != "node" && key != "os" {
+				return false
+			}
+		}
+		return setupPnpmJobExtendsTest(c, pnpmTest)
+	}
+	if c.ParentJobID == "" {
+		return false
+	}
+	for key := range c.Matrix {
+		if key != "java" && key != "python" && key != "os" {
+			return false
+		}
+	}
+	if len(c.RuntimeRequirements) != 1 {
+		return false
+	}
+	java, python := c.Matrix["java"], c.Matrix["python"]
+	major, err := strconv.Atoi(java)
+	for _, step := range c.RunSteps {
+		cmd := strings.TrimSpace(step.Command)
+		if python == "" && err == nil && major >= 17 && c.RuntimeRequirements["java"] == java && setupJavaTest.MatchString(cmd) {
+			return true
+		}
+		if java == "" && strings.HasPrefix(python, "3.") && c.RuntimeRequirements["python"] == python && setupPythonTest.MatchString(cmd) {
+			return true
+		}
+	}
+	return false
+}
+
+// The local script has already passed conventionalNodeTest. A workflow may
+// add explicit verification steps, but cannot drop any part of that script.
+func setupPnpmJobExtendsTest(c repoImportCandidate, test string) bool {
+	steps := c.RunSteps
+	if len(steps) > 0 && strings.TrimSpace(steps[0].Command) == "pnpm install" {
+		steps = steps[1:]
+	} else if len(c.Prepare) == 0 {
+		return false
+	}
+	if len(steps) < 2 {
+		return false
+	}
+	parts := strings.Split(test, "&&")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	added := false
+	for _, step := range steps[:len(steps)-1] {
+		cmd := strings.Replace(strings.TrimSpace(step.Command), "pnpm run ", "pnpm ", 1)
+		switch cmd {
+		case "pnpm lint", "pnpm typecheck", "pnpm build":
+			if len(parts) > 1 && cmd == parts[0] {
+				parts = parts[1:]
+			} else {
+				added = true
+			}
+		default:
+			return false
+		}
+	}
+	if !added || len(parts) != 1 {
+		return false
+	}
+	last := strings.TrimSpace(steps[len(steps)-1].Command)
+	if last == "pnpm test" || last == "pnpm run test" {
+		return !strings.Contains(test, "&&")
+	}
+	// CI runs Vitest once by default. Keep coverage and all other arguments.
+	runner := strings.TrimPrefix(parts[0], "pnpm ")
+	runner = strings.Replace(runner, "vitest --run", "vitest", 1)
+	return strings.HasPrefix(runner, "vitest") && last == "pnpm "+runner
+}
+
+const setupLocalScope = "Only the detected commands are included. GitHub Actions jobs are outside this scope."
+
+func setupHasWorkflows(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, ".github", "workflows"))
+	return !os.IsNotExist(err)
 }
 
 // Conditional root verification targets are declared scope, even when native
 // detection cannot select them. A language default must not silently replace
 // that scope. Read only logical root entrypoints; nested Makefiles are unrelated
 // components, and internal links retain the root working directory.
-func validateSetupRootMakeTestScope(root string) error {
+func setupRootMake(root string) (repoMakeMap, error) {
+	var makeMap repoMakeMap
 	source, err := os.OpenRoot(root)
 	if err != nil {
-		return nil
+		return makeMap, err
 	}
 	defer source.Close()
+	entries, err := fs.ReadDir(source.FS(), ".")
+	if err != nil {
+		return makeMap, err
+	}
 	targetFiles := map[string]string{}
 	for _, file := range []string{"GNUmakefile", "makefile", "Makefile"} {
+		// A case-insensitive lookup could otherwise invent a lowercase
+		// path that does not exist on the worker.
+		if !slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return entry.Name() == file }) {
+			continue
+		}
 		resolved, err := resolveRepoMakeSource(source, file)
 		if err != nil {
 			continue
@@ -56,7 +190,9 @@ func validateSetupRootMakeTestScope(root string) error {
 		if err != nil {
 			continue
 		}
-		for _, target := range repoMakeTargetsFromSource(data, file) {
+		targets := repoMakeTargetsFromSource(data, file)
+		makeMap.Targets = append(makeMap.Targets, targets...)
+		for _, target := range targets {
 			if target.Name != "test" && target.Name != "check" && target.Name != "check-ci" {
 				continue
 			}
@@ -69,517 +205,245 @@ func validateSetupRootMakeTestScope(root string) error {
 				continue
 			}
 			if target.Conditional {
-				return cliConfigError(fmt.Sprintf("configuration required: root Make entrypoint make:%s:%s is defined conditionally; translate its required variables and test scope explicitly instead of using a language default; inspect readyci setup --preview --json and select --candidate ID, or configure the documented tests", file, target.Name), nil)
+				return repoMakeMap{}, cliConfigError(fmt.Sprintf("configuration required: root Make entrypoint make:%s:%s is defined conditionally; configure its required variables and test scope in .readyci.yml", file, target.Name), nil)
+			}
+		}
+	}
+	return makeMap, nil
+}
+
+// Resolve static Ruby launchers identically for test and publication detection.
+func setupRubyCommand(args []shellWord) (string, []shellWord) {
+	for len(args) > 0 && !args[0].Dynamic {
+		name := filepath.Base(normalizeCommandInvocationToken(args[0].Text))
+		if name == "bundle" || name == "bundler" {
+			if command := setupBundlerCommand(args[1:]); len(command) > 0 {
+				args = executableShellArgs(command)
+				continue
+			}
+		}
+		if name == "ruby" {
+			if script := rubySearchCommand(args[1:]); len(script) > 0 {
+				args = script
+				continue
+			}
+		}
+		return name, args
+	}
+	return "", args
+}
+
+// RubyGems can select an executable version with _VERSION_.
+func setupBundlerCommand(args []shellWord) []shellWord {
+	if len(args) > 0 && !args[0].Dynamic && len(args[0].Text) > 2 && strings.HasPrefix(args[0].Text, "_") && strings.HasSuffix(args[0].Text, "_") {
+		args = args[1:]
+	}
+	if len(args) > 1 && !args[0].Dynamic {
+		switch args[0].Text {
+		case "exec", "e", "ex", "exe":
+			return bundleExecArgs(args[1:])
+		}
+	}
+	return nil
+}
+
+// Bundler stops parsing its options at the executable. Leave the
+// executable's own options and task arguments intact.
+func bundleExecArgs(args []shellWord) []shellWord {
+	for i := 0; i < len(args); i++ {
+		flag, _, inline := strings.Cut(args[i].Text, "=")
+		switch flag {
+		case "--":
+			return args[i+1:]
+		case "--gemfile", "--retry", "-r":
+			if !inline {
+				i++
+			}
+		case "--keep-file-descriptors", "--no-keep-file-descriptors", "--verbose", "-V":
+		default:
+			return args[i:]
+		}
+	}
+	return nil
+}
+
+// Ruby can search PATH with -S or run a binstub by its explicit path.
+// Leave other scripts intact for Ruby test-file detection.
+func rubySearchCommand(args []shellWord) []shellWord {
+	search := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg.Dynamic {
+			return nil
+		}
+		switch arg.Text {
+		case "-I", "-r", "-C", "-E", "-F":
+			i++
+		case "--help", "-h", "--version", "--copyright", "--dump":
+			return nil
+		case "--":
+			return rubyLauncherScript(args[i+1:], search)
+		default:
+			if !strings.HasPrefix(arg.Text, "-") {
+				return rubyLauncherScript(args[i:], search)
+			}
+			// Syntax checks and inline code do not execute the next script.
+			flags := strings.TrimLeft(strings.TrimPrefix(arg.Text, "-"), "wWdSv")
+			if strings.HasPrefix(flags, "c") || strings.HasPrefix(flags, "e") || strings.HasPrefix(arg.Text, "--dump=") {
+				return nil
+			}
+			if strings.Trim(arg.Text, "-wWdSv") == "" && strings.Contains(arg.Text, "S") {
+				search = true
 			}
 		}
 	}
 	return nil
 }
 
-// setupAutomaticSelection is the deterministic first-run choice. Exactly one
-// importable upstream test job is imported. Otherwise the language default is
-// proposed and every upstream verification job is reported as not imported;
-// the default never claims that scope.
-type setupAutomaticSelection struct {
-	Imported *repoImportCandidate
-	// Variants are the sole test job's importable matrix variants, best first.
-	// Offline selection never imports one; only a runner that admits a
-	// variant's check can select it.
-	Variants    []repoImportCandidate
-	NotImported []repoImportCandidate
-	Reason      string
+func rubyLauncherScript(args []shellWord, search bool) []shellWord {
+	if len(args) == 0 || args[0].Dynamic {
+		return nil
+	}
+	if search {
+		return args
+	}
+	switch filepath.Base(args[0].Text) {
+	case "rake", "gem", "bundle", "bundler", "rspec", "rails":
+		return args
+	}
+	return nil
 }
 
-func automaticSetupSelection(candidates []repoImportCandidate) setupAutomaticSelection {
-	variants := map[string][]repoImportCandidate{}
-	for _, candidate := range candidates {
-		if candidate.Source == "github-actions" && candidate.ParentJobID != "" {
-			variants[candidate.ParentJobID] = append(variants[candidate.ParentJobID], candidate)
-		}
-	}
-	// Jobs that run only on a schedule or by manual dispatch do not gate
-	// changes, so they do not compete with a test job that does.
-	gating := false
-	for _, candidate := range candidates {
-		if candidate.Source == "github-actions" && candidate.ParentJobID == "" && !candidate.ScheduledOnly && setupWorkflowJobDeclaresTests(candidate, variants[candidate.ID]) {
-			gating = true
-			break
-		}
-	}
-	var selection setupAutomaticSelection
-	var supported, importableVariants []repoImportCandidate
-	var blockers []string
-	var testJobs []string
-	for _, candidate := range candidates {
-		// Matrix variants are decided with their upstream job.
-		if candidate.Source != "github-actions" || candidate.ParentJobID != "" {
-			continue
-		}
-		selection.NotImported = append(selection.NotImported, candidate)
-		if !setupWorkflowJobDeclaresTests(candidate, variants[candidate.ID]) || gating && candidate.ScheduledOnly {
-			continue
-		}
-		testJobs = append(testJobs, candidate.ID)
-		unsupported := append(append([]string(nil), candidate.Unsupported...), candidate.AutomaticUnsupported...)
-		if count := len(variants[candidate.ID]); count > 0 {
-			unsupported = append(unsupported, fmt.Sprintf("upstream matrix job has %d variants; one variant does not establish the job's scope, so select a variant explicitly", count))
-			if !candidate.ScopeUnknown {
-				importableVariants = setupImportableMatrixVariants(variants[candidate.ID])
-			}
-		}
-		unsupported = append(unsupported, setupAutomaticImportScopeProblems(candidate)...)
-		if len(unsupported) > 0 {
-			blockers = append(blockers, candidate.ID+": "+strings.Join(uniqueStrings(unsupported), "; "))
-			continue
-		}
-		supported = append(supported, candidate)
-	}
-	switch {
-	case len(testJobs) > 1:
-		selection.Reason = "multiple upstream test jobs are available; select --candidate ID after reviewing readyci setup --preview --json: " + strings.Join(testJobs, ", ")
-		if len(blockers) > 0 {
-			selection.Reason += "; jobs requiring explicit translation: " + strings.Join(blockers, " | ")
-		}
-	case len(supported) == 1:
-		return setupAutomaticSelection{Imported: &supported[0]}
-	case len(blockers) > 0:
-		selection.Reason = "upstream test jobs need explicit translation or selection; inspect readyci setup --preview --json: " + strings.Join(blockers, " | ")
-		selection.Variants = importableVariants
-	case len(selection.NotImported) > 0:
-		selection.Reason = "no upstream job has a recognized test entrypoint"
-	}
-	return selection
-}
-
-func setupAutomaticImportScopeProblems(candidate repoImportCandidate) []string {
-	var unsupported []string
-	if !candidate.TestEntrypoint {
-		unsupported = append(unsupported, "no concrete recognized test entrypoint is available; job names alone do not establish test scope")
-	}
-	for _, dir := range candidate.WorkingDirectories {
-		if dir != "" && dir != "." {
-			unsupported = append(unsupported, "component working directories require explicit candidate selection")
-			break
-		}
-	}
-	if strings.TrimSpace(candidate.Command) == "" {
-		unsupported = append(unsupported, "no concrete shell command is available")
-	}
-	return unsupported
-}
-
-// A variant is importable when it alone would be selected automatically.
-// Variants whose runtime declarations all apply come first, then upstream
-// matrix order, so a runner is offered the most faithful variant first.
-func setupImportableMatrixVariants(variants []repoImportCandidate) []repoImportCandidate {
-	var importable []repoImportCandidate
-	for _, variant := range variants {
-		if variant.ScopeUnknown || len(variant.Unsupported) > 0 || len(variant.AutomaticUnsupported) > 0 || len(setupAutomaticImportScopeProblems(variant)) > 0 {
-			continue
-		}
-		importable = append(importable, variant)
-	}
-	sort.SliceStable(importable, func(i, j int) bool {
-		left, right := len(importable[i].WorkflowUnresolved) == 0, len(importable[j].WorkflowUnresolved) == 0
-		if left != right {
-			return left
-		}
-		return importable[i].MatrixIndex < importable[j].MatrixIndex
-	})
-	return importable
-}
-
-// setupSelectedImport lets a runner choose among a sole matrix test job's
-// importable variants: the first variant whose check the runner admits is
-// imported. Without an admission answer the offline selection stands.
-func setupSelectedImport(root, projectID string, options setupOptions, candidates []repoImportCandidate) setupAutomaticSelection {
-	selection := automaticSetupSelection(candidates)
-	if selection.Imported != nil || options.variantAdmission == nil {
-		return selection
-	}
-	for index, variant := range selection.Variants {
-		if index == setupMaxVariantAdmissions {
-			break
-		}
-		template, err := applySetupNetworkPolicy(setupImportedTemplateWithScope(root, options, projectID, variant, candidates), options)
-		if err != nil {
-			break
-		}
-		admitted, known := options.variantAdmission(template, setupImportCheckName(variant))
-		if !known {
-			break
-		}
-		if admitted {
-			return setupAutomaticSelection{Imported: &variant}
-		}
-	}
-	return selection
-}
-
-// A test job needs a test command or a test-shaped name. Third-party actions
-// make scope unknown without making a job a test job; such jobs are reported
-// as not imported rather than competing for automatic selection.
-func setupWorkflowJobDeclaresTests(candidate repoImportCandidate, variants []repoImportCandidate) bool {
-	if candidate.TestEntrypoint || candidate.DeclaredTests {
+func rakeSkipsTasks(option string) bool {
+	switch option {
+	case "--execute", "--execute-print", "--list", "--tasks", "--describe", "--prereqs", "--where":
 		return true
 	}
-	for _, variant := range variants {
-		if variant.TestEntrypoint || variant.DeclaredTests {
-			return true
-		}
-	}
-	for _, marker := range []string{"test", "tests", "unit", "integration", "e2e"} {
-		if hasSeparatedMarker(candidate.Name, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// appendSetupLanguageDefaultScope records the upstream jobs a language default
-// leaves uncovered, in the same comment form as an imported scope.
-func appendSetupLanguageDefaultScope(template string, selection setupAutomaticSelection) string {
-	if len(selection.NotImported) == 0 {
-		return template
-	}
-	var out strings.Builder
-	out.WriteString(template)
-	out.WriteString("\n# Ready CI setup scope: language default only; upstream jobs below are not covered.\n")
-	fmt.Fprintf(&out, "# Reason: %s\n", strconv.Quote(selection.Reason))
-	for _, candidate := range selection.NotImported {
-		fmt.Fprintf(&out, "# Not imported: %s", strconv.Quote(candidate.ID))
-		if len(candidate.Unsupported) > 0 {
-			fmt.Fprintf(&out, "; blocked: %s", strconv.Quote(strings.Join(candidate.Unsupported, "; ")))
-		}
-		out.WriteByte('\n')
-	}
-	return out.String()
-}
-
-// This recognizes test entrypoints, not successful test execution or complete
-// repository coverage. Quoted log text and build/typecheck commands are not
-// evidence of a test entrypoint.
-func setupCommandRunsTests(command string) bool {
-	for _, parsed := range shellCommandsFromCommand(command) {
-		if setupShellCommandRunsTests(parsed, command) {
-			return true
-		}
-	}
-	return false
-}
-
-func setupShellCommandRunsTests(parsed shellCommand, command string) bool {
-	executable := executableShellCommandFromCommand(parsed)
-	args := executable.Args
-	if len(args) == 0 || args[0].Dynamic {
+	if !strings.HasPrefix(option, "-") || strings.HasPrefix(option, "--") {
 		return false
 	}
-	name := filepath.Base(normalizeCommandInvocationToken(args[0].Text))
-	// Keep argv positions, including unknown shell expansions. An unknown
-	// module, script, or option must not promote a later operand to a command.
-	words := args[1:]
-	is := func(index int, value string) bool {
-		return index < len(words) && !words[index].Dynamic && words[index].Text == value
+	// Short switches can be combined (-AT). Stop at an option that
+	// takes an argument so a path or Ruby code is never parsed as flags.
+	for _, flag := range option[1:] {
+		switch flag {
+		case 'A', 'B', 'G', 'g', 'm', 'N', 'q', 's', 'v', 'X':
+			continue
+		case 'D', 'e', 'h', 'H', 'n', 'P', 'p', 'T', 'V', 'W':
+			return true
+		default:
+			return false
+		}
 	}
-	has := func(value string) bool {
-		for i := range words {
-			if is(i, value) {
-				return true
+	return false
+}
+
+func setupRubyTestInvocation(args []shellWord) bool {
+	name, args := setupRubyCommand(args)
+	if name == "" {
+		return false
+	}
+	for _, arg := range args[1:] {
+		option, _, _ := strings.Cut(arg.Text, "=")
+		if name == "rake" && rakeSkipsTasks(option) {
+			return false
+		}
+		switch option {
+		case "--help", "-h", "--version", "--dry-run", "--dryrun":
+			return false
+		case "--init", "-v":
+			if name == "rspec" {
+				return false
 			}
 		}
-		return false
 	}
 	switch name {
-	case "go", "cargo", "dotnet", "meson":
-		if is(0, "test") || name == "cargo" && is(0, "nextest") && is(1, "run") {
-			return true
-		}
-	case "npm", "pnpm", "yarn", "bun":
-		if setupNodeInvocationRunsTests(name, words) {
-			return true
-		}
-	case "npx", "bunx":
-		if setupTestRunnerInvocation(setupNodeInvocationArgs(name, words)) {
-			return true
-		}
-	case "node":
-		if has("--test") {
-			return true
-		}
-	case "python", "python3":
-		if setupPythonInvocationRunsTests(words) {
-			return true
-		}
-	case "tox", "nox":
-		return setupEnvironmentRunnerRunsTests(name, words)
-	case "pytest", "py.test", "ctest", "jest", "vitest", "mocha", "ava":
+	case "rspec":
 		return true
-	case "mvn", "mvnw":
-		if setupMavenInvocationRunsTests(words) {
-			return true
-		}
-	case "gradle", "gradlew":
-		if setupGradleInvocationRunsTests(words) {
-			return true
-		}
-	case "make", "gmake":
-		for _, word := range words {
-			if !word.Dynamic && makeSkipsRecipes(word.Text) {
-				return false
-			}
-		}
-		for _, invocation := range makeInvocationsFromCommand(command) {
-			if hasSeparatedMarker(invocation.Target, "test") || hasSeparatedMarker(invocation.Target, "unit") || hasSeparatedMarker(invocation.Target, "e2e") {
+	case "rake", "rails":
+		if len(args) > 1 && !args[1].Dynamic {
+			switch args[1].Text {
+			case "test", "spec", "test:all", "test:unit", "test:integration", "test:system", "test:models", "test:controllers", "test:functionals", "test:helpers", "test:mailers", "test:jobs":
 				return true
 			}
 		}
-	default:
-		if strings.Contains(args[0].Text, "/") && (hasSeparatedMarker(name, "test") || hasSeparatedMarker(name, "tests")) {
-			return true
-		}
-	}
-	return false
-}
-
-// makeSkipsRecipes recognizes Make's dry-run, question and touch modes, which
-// report or mark targets without running their recipes.
-func makeSkipsRecipes(token string) bool {
-	switch token {
-	case "--just-print", "--dry-run", "--recon", "--question", "--touch":
-		return true
-	}
-	if !strings.HasPrefix(token, "-") || strings.HasPrefix(token, "--") || strings.Contains(token, "=") {
-		return false
-	}
-	for _, valued := range []string{"-C", "-f", "-I", "-W", "-o", "-j", "-l"} {
-		if strings.HasPrefix(token, valued) {
-			return false
-		}
-	}
-	return strings.ContainsAny(token[1:], "nqt")
-}
-
-// Maven lifecycle phases from test onward run the test phase unless the
-// invocation skips tests.
-func setupMavenInvocationRunsTests(words []shellWord) bool {
-	runsTests := false
-	for _, word := range words {
-		if word.Dynamic {
-			continue
-		}
-		switch word.Text {
-		case "-DskipTests", "-DskipTests=true", "-Dmaven.test.skip", "-Dmaven.test.skip=true":
-			return false
-		case "test", "check", "package", "integration-test", "verify", "install", "deploy":
-			runsTests = true
-		}
-	}
-	return runsTests
-}
-
-// Gradle's build task depends on check, which depends on test, unless either is
-// excluded with -x.
-func setupGradleInvocationRunsTests(words []shellWord) bool {
-	build, excluded := false, false
-	for i := 0; i < len(words); i++ {
-		if words[i].Dynamic {
-			continue
-		}
-		switch token := words[i].Text; token {
-		case "test", "check":
-			return true
-		case "build":
-			build = true
-		case "-x", "--exclude-task":
-			if i+1 < len(words) && !words[i+1].Dynamic && (words[i+1].Text == "test" || words[i+1].Text == "check") {
-				excluded = true
+	case "ruby":
+		for i := 1; i < len(args); i++ {
+			arg := args[i]
+			if arg.Text == "-I" {
+				i++ // The next argument is a load path, not the script.
+				continue
 			}
-			i++
-		}
-	}
-	return build && !excluded
-}
-
-// tox and nox run their configured default environments or sessions unless a
-// selection names others. A selection runs no tests only when every name it
-// gives is a known lint, type-check, documentation or packaging environment;
-// any other name, a label, tag or keyword filter, or a dynamic value counts as
-// tests.
-func setupEnvironmentRunnerRunsTests(runner string, words []shellWord) bool {
-	var names []string
-	for i := 0; i < len(words); i++ {
-		if words[i].Dynamic {
-			return true
-		}
-		token := words[i].Text
-		if token == "--" {
-			break // Positional arguments for the environment's commands.
-		}
-		switch {
-		case runner == "tox" && (token == "-e" || token == "--envlist"):
-			if i+1 >= len(words) || words[i+1].Dynamic {
-				return true
-			}
-			i++
-			names = append(names, strings.Split(words[i].Text, ",")...)
-		case runner == "tox" && strings.HasPrefix(token, "--envlist="):
-			names = append(names, strings.Split(strings.TrimPrefix(token, "--envlist="), ",")...)
-		case runner == "tox" && strings.HasPrefix(token, "-e"):
-			names = append(names, strings.Split(token[2:], ",")...)
-		case runner == "tox" && (token == "-m" || token == "--labels" || strings.HasPrefix(token, "--labels=")):
-			return true
-		case runner == "nox" && (token == "-s" || token == "-e" || token == "--session" || token == "--sessions"):
-			for i+1 < len(words) && !strings.HasPrefix(words[i+1].Text, "-") {
-				if words[i+1].Dynamic {
-					return true
-				}
-				i++
-				names = append(names, words[i].Text)
-			}
-		case runner == "nox" && (strings.HasPrefix(token, "--session=") || strings.HasPrefix(token, "--sessions=")):
-			_, value, _ := strings.Cut(token, "=")
-			names = append(names, value)
-		case runner == "nox" && (token == "-k" || token == "--keywords" || token == "-t" || token == "--tags"):
-			return true
-		}
-	}
-	if len(names) == 0 {
-		return true
-	}
-	for _, name := range names {
-		if !setupNonTestEnvironmentName(name) {
-			return true
-		}
-	}
-	return false
-}
-
-func setupNonTestEnvironmentName(name string) bool {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if name == "pre-commit" {
-		return true
-	}
-	nonTest := false
-	for _, factor := range strings.FieldsFunc(name, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
-	}) {
-		switch factor {
-		case "test", "tests", "unit", "e2e", "integration":
-			return false
-		case "lint", "style", "format", "fmt", "typing", "types", "type", "typecheck", "mypy", "pyright",
-			"docs", "doc", "spell", "codespell", "build", "release", "publish", "ruff", "flake8", "pylint", "black", "isort":
-			nonTest = true
-		}
-	}
-	return nonTest
-}
-
-func setupPythonInvocationRunsTests(args []shellWord) bool {
-	for i := 0; i < len(args); i++ {
-		if args[i].Dynamic {
-			return false
-		}
-		arg := args[i].Text
-		switch arg {
-		case "-m":
-			return i+1 < len(args) && !args[i+1].Dynamic && (args[i+1].Text == "pytest" || args[i+1].Text == "unittest")
-		case "-W", "-X", "--check-hash-based-pycs":
-			if i+1 >= len(args) || args[i+1].Dynamic {
+			if arg.Dynamic {
 				return false
 			}
-			i++
-		case "-b", "-bb", "-B", "-d", "-E", "-i", "-I", "-O", "-OO", "-P", "-q", "-R", "-s", "-S", "-u", "-v", "-x":
-		default:
-			if !strings.HasPrefix(arg, "-W") && !strings.HasPrefix(arg, "-X") && !strings.HasPrefix(arg, "--check-hash-based-pycs=") {
-				// A script, -c command, or unsupported option ends interpreter
-				// parsing; later words are data for that invocation.
-				return false
+			if strings.HasPrefix(arg.Text, "-I") || arg.Text == "-w" {
+				continue
 			}
+			// Support scripts and fixture generators often live beside tests.
+			path := filepath.ToSlash(filepath.Clean(arg.Text))
+			file := filepath.Base(path)
+			return path == "test/runner.rb" || strings.HasSuffix(file, "_test.rb") ||
+				strings.HasPrefix(file, "test_") && strings.HasSuffix(file, ".rb") && file != "test_helper.rb"
 		}
 	}
 	return false
 }
 
-func setupNodeInvocationRunsTests(manager string, args []shellWord) bool {
-	args = setupNodeInvocationArgs(manager, args)
-	if len(args) == 0 || args[0].Dynamic {
-		return false
+// npm's test aliases apply to subcommands, never to the name after run.
+func setupNodeSubcommandName(manager, name string) string {
+	if manager == "npm" && (name == "t" || name == "tst") {
+		return "test"
 	}
-	command := args[0].Text
-	if command == "test" || manager != "npm" && strings.HasPrefix(command, "test:") {
-		return true
-	}
-	switch command {
-	case "run", "run-script":
-		args = setupNodeInvocationArgs(manager, args[1:])
-		return len(args) > 0 && !args[0].Dynamic && (args[0].Text == "test" || strings.HasPrefix(args[0].Text, "test:"))
-	case "exec", "dlx", "x":
-		return setupTestRunnerInvocation(setupNodeInvocationArgs(manager, args[1:]))
-	default:
-		return manager != "npm" && setupTestRunnerInvocation(args)
-	}
+	return name
 }
 
 // Skip only understood manager options. Unknown or dynamic options require
 // explicit selection rather than guessing which later word is the command.
 func setupNodeInvocationArgs(manager string, args []shellWord) []shellWord {
+	return setupNodeCommandArgs(manager, args, false)
+}
+
+func setupNodeCommandArgs(manager string, args []shellWord, executor bool) []shellWord {
 	for i := 0; i < len(args); i++ {
-		if args[i].Dynamic {
+		arg := args[i].Text
+		option, _, inline := strings.Cut(arg, "=")
+		// A known selector takes exactly one operand. Preserve the
+		// command for classification while package selection separately
+		// rejects the unresolved value.
+		selector := option == "--workspace" || option == "-w" || option == "--filter" || option == "-F" || setupNodeDirectoryOption(manager, option)
+		if args[i].Dynamic && !(strings.HasPrefix(arg, "-") && inline) {
+			// Preserve an unresolved executable (e.g. supplied by xargs)
+			// so callers can distinguish it from an empty invocation.
+			if executor {
+				return args[i:]
+			}
 			return nil
 		}
-		arg := args[i].Text
 		if arg == "--" {
 			return args[i+1:]
 		}
 		if !strings.HasPrefix(arg, "-") {
 			return args[i:]
 		}
-		option, _, inline := strings.Cut(arg, "=")
-		takesValue := false
-		switch option {
-		case "--silent", "--quiet", "--verbose", "--offline", "--if-present":
-		case "--frozen-lockfile", "--no-frozen-lockfile", "--ignore-scripts":
-			if manager != "pnpm" && manager != "yarn" && manager != "bun" {
-				return nil
-			}
-		case "--immutable", "--immutable-cache", "--check-cache":
-			if manager != "yarn" {
-				return nil
-			}
-		case "--workspace", "--userconfig", "--cache", "--registry", "--loglevel", "--package":
-			takesValue = manager == "npm" || manager == "npx"
-			if !takesValue {
-				return nil
-			}
-		case "-p":
-			takesValue = manager == "npx"
-			if !takesValue {
-				return nil
-			}
-		case "--prefix", "--dir", "-C", "--cwd":
-			takesValue = setupNodeDirectoryOption(manager, option)
-			if !takesValue {
-				return nil
-			}
-		case "--filter", "-F":
-			takesValue = manager == "pnpm"
-			if !takesValue {
-				return nil
-			}
-		case "-r", "--recursive", "--workspace-root", "--parallel", "--stream", "--no-bail":
-			if manager != "pnpm" {
-				return nil
-			}
-		case "-s":
-		case "-y", "--yes", "--no-install":
-			if manager != "npx" && manager != "bunx" {
-				return nil
-			}
-		default:
+		if manager == "npx" && (option == "-c" || option == "--call") {
+			return args[i:] // The rest of the arguments belong to the shell.
+		}
+		takesValue, known := setupNodeOption(manager, option, arg)
+		if !known {
 			return nil
 		}
+		// An inline value such as --cache="$HOME/.npm" cannot replace
+		// an understood option's name or consume the subcommand.
+		if args[i].Dynamic && !takesValue {
+			return nil
+		}
+		// npm consumes a separate literal boolean for switches such
+		// as --audit false. It is not a package or a script operand.
+		if manager == "npm" && !takesValue && !inline && strings.HasPrefix(option, "--") && i+1 < len(args) && !args[i+1].Dynamic {
+			takesValue = args[i+1].Text == "true" || args[i+1].Text == "false"
+		}
 		if takesValue && !inline {
-			if i+1 >= len(args) || args[i+1].Dynamic {
+			if i+1 >= len(args) || args[i+1].Dynamic && !selector {
 				return nil
 			}
 			i++
@@ -588,18 +452,56 @@ func setupNodeInvocationArgs(manager string, args []shellWord) []shellWord {
 	return args[len(args):]
 }
 
-func setupTestRunnerInvocation(args []shellWord) bool {
-	if len(args) == 0 || args[0].Dynamic {
-		return false
+// An option may have different arity or be unavailable on another manager.
+// Only skip an operand when the selected manager is known to consume it.
+func setupNodeOption(manager, option, arg string) (takesValue, known bool) {
+	switch option {
+	case "--silent", "--quiet", "--verbose", "--offline", "--if-present", "-s":
+		return false, true
+	case "--help", "--usage", "--version", "--versions", "-h", "-v":
+		return false, manager == "npm" && arg == option+"=false"
+	case "--ignore-scripts":
+		return false, manager == "npm" || manager == "pnpm" || manager == "yarn" || manager == "bun"
+	case "--tag", "--access", "--omit", "--include", "--only", "--also", "--install-strategy":
+		return true, manager == "npm"
+	case "-D", "--save-dev", "--save-exact", "--dev":
+		return false, manager == "npm" || manager == "yarn" || manager == "pnpm"
+	case "--production", "--no-optional", "--prefer-offline", "--prod":
+		return false, manager == "npm" || manager == "pnpm"
+	case "--strict-peer-deps", "--no-strict-peer-deps", "--install-links", "--no-install-links",
+		"--no-save", "--save", "--no-global", "--no-production", "--optional", "--no-package-lock",
+		"--package-lock", "--no-audit", "--audit", "--no-fund", "--fund", "--legacy-peer-deps",
+		"--no-legacy-peer-deps", "--no-progress", "--no-workspaces", "--workspaces", "--ws",
+		"--global", "-g", "--no-ignore-scripts":
+		return false, manager == "npm"
+	case "--frozen-lockfile", "--no-frozen-lockfile":
+		return false, manager == "pnpm" || manager == "yarn" || manager == "bun"
+	case "--use-yarnrc":
+		return true, manager == "yarn"
+	case "--immutable", "--immutable-cache", "--check-cache":
+		return false, manager == "yarn"
+	case "-w", "--workspace", "--userconfig", "--cache", "--registry", "--loglevel", "--package":
+		return true, manager == "npm" || manager == "npx"
+	case "-p":
+		return true, manager == "npx"
+	case "--prefix", "--dir", "-C", "--cwd":
+		return true, setupNodeDirectoryOption(manager, option)
+	case "--filter", "-F":
+		return true, manager == "pnpm"
+	case "--ignore-workspace", "-r", "--recursive", "--workspace-root", "--parallel", "--stream", "--no-bail":
+		return false, manager == "pnpm"
+	case "-y", "--yes", "--no-install":
+		return false, manager == "npx" || manager == "bunx"
 	}
-	switch filepath.Base(args[0].Text) {
-	case "jest", "vitest", "mocha", "ava":
-		return true
-	case "playwright":
-		return len(args) > 1 && !args[1].Dynamic && args[1].Text == "test"
-	default:
-		return false
+	if manager == "pnpm" && strings.HasPrefix(option, "--") {
+		switch setupPnpmOptionKey(option) {
+		case "lockfiledir", "pnpmfile", "globalpnpmfile":
+			return true, true
+		case "ignorepnpmfile", "ignoreworkspace", "gitbranchlockfile", "sharedworkspacelockfile", "nosharedworkspacelockfile":
+			return false, true
+		}
 	}
+	return false, false
 }
 
 func workflowAutomaticImportRequirements(job repoWorkflowJobYAML) []string {
@@ -629,7 +531,7 @@ func setupWorkflowMakeRequirements(makeMap repoMakeMap, steps []repoWorkflowRunS
 		for _, parsed := range shellCommandsFromCommand(commandWithWorkingDirectory(step.Command, step.WorkingDirectory)) {
 			executable := executableShellCommandFromCommand(parsed)
 			args := executable.Args
-			if len(args) == 0 || args[0].Dynamic || filepath.Base(args[0].Text) != "make" {
+			if len(args) == 0 || args[0].Dynamic || !isMakeExecutable(args[0].Text) {
 				continue
 			}
 			dir, file := executable.Dir, ""
@@ -725,12 +627,4 @@ func setupWorkflowMakeRequirements(makeMap repoMakeMap, steps []repoWorkflowRunS
 		}
 	}
 	return uniqueStrings(unsupported)
-}
-
-func setupLanguageDefaultNotice(selection setupAutomaticSelection) string {
-	ids := make([]string, 0, len(selection.NotImported))
-	for _, candidate := range selection.NotImported {
-		ids = append(ids, candidate.ID)
-	}
-	return "language default proposed; upstream jobs not imported or covered: " + strings.Join(ids, ", ") + " (" + selection.Reason + "); select --candidate ID to import one"
 }

@@ -78,15 +78,26 @@ func makeTargetsFromCommand(command string) []string {
 }
 
 func makeInvocationsFromCommand(command string) []makeInvocation {
+	return makeInvocationsFromShellCommands(shellCommandsFromCommand(command))
+}
+
+func isMakeExecutable(name string) bool {
+	switch filepath.Base(normalizeCommandInvocationToken(name)) {
+	case "make", "gmake", "$(MAKE)":
+		return true
+	}
+	return false
+}
+
+func makeInvocationsFromShellCommands(commands []shellCommand) []makeInvocation {
 	var invocations []makeInvocation
-	for _, command := range shellCommandsFromCommand(command) {
+	for _, command := range commands {
 		executable := executableShellCommandFromCommand(command)
 		args := executable.Args
 		if len(args) == 0 || args[0].Dynamic {
 			continue
 		}
-		commandName := normalizeCommandInvocationToken(args[0].Text)
-		if commandName != "make" && commandName != "$(MAKE)" {
+		if !isMakeExecutable(args[0].Text) {
 			continue
 		}
 		pendingValue := false
@@ -169,10 +180,6 @@ func makeStaticJobCount(value string) bool {
 
 func makeDynamicDirectoryOption(token string) bool {
 	return strings.HasPrefix(token, "--directory=") || strings.HasPrefix(token, "-C")
-}
-
-func makeOptionNeedsValue(token string) bool {
-	return makeOptionValueKind(token) != ""
 }
 
 func makeOptionValueKind(token string) string {

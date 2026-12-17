@@ -56,7 +56,7 @@ Verify the installer signature before running it:
 ```bash
 (
   set -eu
-  export READYCI_RELEASE_BASE_URL="https://github.com/DeanStr/readyci-cli/releases/download/v0.1.0-beta.36"
+  export READYCI_RELEASE_BASE_URL="https://github.com/DeanStr/readyci-cli/releases/download/v0.1.0-beta.37"
   export READYCI_RELEASE_MINISIGN_PUBKEY="RWSiWC6F4tE+M458zvmqGzOcQZvYD/Y6ww1/eo3Q88S+d3HuiXGK5wAE"
   installer_dir="$(mktemp -d)"
   trap 'rm -rf "$installer_dir"' EXIT
@@ -75,8 +75,8 @@ installer from the same release directory:
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $env:READYCI_VERSION = 'v0.1.0-beta.36'
-    $env:READYCI_RELEASE_BASE_URL = 'https://github.com/DeanStr/readyci-cli/releases/download/v0.1.0-beta.36'
+    $env:READYCI_VERSION = 'v0.1.0-beta.37'
+    $env:READYCI_RELEASE_BASE_URL = 'https://github.com/DeanStr/readyci-cli/releases/download/v0.1.0-beta.37'
     $readyciMinisignPublicKey = 'RWSiWC6F4tE+M458zvmqGzOcQZvYD/Y6ww1/eo3Q88S+d3HuiXGK5wAE'
     $bootstrapDir = Join-Path ([IO.Path]::GetTempPath()) ('readyci-bootstrap-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $bootstrapDir | Out-Null
@@ -176,25 +176,26 @@ copying the URL into a browser on a different machine will not reach the CLI's
 
 The login command opens the Ready CI/ZITADEL browser flow, listens on a `127.0.0.1` callback, exchanges a one-time code for a scoped Ready CI API token, and stores it under your user config directory. `readyci auth logout` revokes the stored token and removes the local credential.
 
-For CI jobs, AI coding agents, and non-interactive automation, use an explicit scoped API token instead of browser login:
+Run `readyci agent setup` from the repository root. This installs the portable
+`.agents/skills/readyci-verify/` skill and its Claude Code copy under
+`.claude/skills/`. Both contain `SKILL.md` and two files under `references/`.
+Pass `--claude=false` to skip the copy or `--agents-md` to include a standalone
+block for instruction-only hosts.
 
-Set the values once in your shell profile or CI environment:
+Installation works offline, even before you create `.readyci.yml`. To run
+checks, supply a scoped `READYCI_API_TOKEN` through the agent’s secret
+environment and set `READYCI_PROJECT_ID` if the config has no project ID.
+For a first run in Codex, ask “Use $readyci-verify to set up Ready CI and
+run this repository’s tests.”
 
-```bash
-export READYCI_API_URL="https://api.readyci.com"
-export READYCI_API_TOKEN="pfl_..."
-export READYCI_PROJECT_ID="owner/repo"
-```
-
-Agent-friendly verification commands:
+For an existing configuration, use the session ID returned by the edit loop
+as the predecessor for final handoff.
 
 ```bash
 readyci auth status
-readyci setup --json
-readyci agent setup
 readyci agent plan --json --intent edit-loop
-readyci verify --json --progress=status --intent edit-loop --task-id "$TASK_ID" --idempotency-key "$SESSION_KEY" --predecessor "$PREVIOUS_SESSION_ID"
-readyci verify --json --progress=status --intent final-handoff --task-id "$TASK_ID" --idempotency-key "$SESSION_KEY" --predecessor "$PREVIOUS_SESSION_ID"
+readyci verify --json --progress=status --intent edit-loop --task-id "$TASK_ID"
+readyci verify --json --progress=status --intent final-handoff --task-id "$TASK_ID" --predecessor "$SESSION_ID"
 readyci sessions watch --json "$SESSION_ID"
 readyci agent instructions doctor --json
 readyci runs latest --project "$READYCI_PROJECT_ID" --json
@@ -207,13 +208,6 @@ readyci agent artifacts apply --json RUN_ID --confirm --paths 'tests/fixtures/**
 readyci artifacts download RUN_ID
 readyci feedback --run latest --category bug --message "The latest run failed in a confusing way"
 ```
-
-`readyci agent setup` writes `.agents/skills/readyci-verify/SKILL.md` and the
-Claude Code adapter at `.claude/skills/readyci-verify/SKILL.md`, then verifies
-the install. It leaves `AGENTS.md` unchanged unless you pass `--agents-md`.
-For a manual fallback, run
-`readyci agent instructions print --target skill > .agents/skills/readyci-verify/SKILL.md`
-from the repo root after creating the directory.
 
 See the public [workflows guide](https://readyci.com/docs/workflows) for agent
 setup and verification workflows.

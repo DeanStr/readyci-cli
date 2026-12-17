@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -54,8 +53,8 @@ func TestWorkflowStaticMatrixRetainsParentAndEveryVariant(t *testing.T) {
 	if ubuntu != 1 || unsupported != 2 {
 		t.Fatalf("OS variants disappeared: ubuntu=%d unsupported=%d", ubuntu, unsupported)
 	}
-	if selection := automaticSetupSelection(candidates); selection.Imported != nil || len(selection.NotImported) != 1 || selection.NotImported[0].ID != parent {
-		t.Fatalf("automatic setup silently selected a matrix variant: %+v", selection)
+	if _, err := selectSetupImport(parent, candidates); err == nil {
+		t.Fatal("aggregate job is selectable")
 	}
 	if repeated := setupImportCandidates(repo, "github-actions"); !reflect.DeepEqual(candidates, repeated) {
 		t.Fatal("matrix scan was nondeterministic")
@@ -67,8 +66,8 @@ func TestWorkflowMalformedYAMLLanguageFallbackReportsUncoveredScope(t *testing.T
 	writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module fixture\n\ngo 1.25.13\n")
 	writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/tests.yml"), "jobs: [invalid YAML\n")
 	candidates := setupImportCandidates(repo, "github-actions")
-	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates)
-	if err != nil || !strings.Contains(template, `# Not imported: "github-actions:.github/workflows/tests.yml:uninspectable"; blocked: "workflow YAML cannot be parsed`) {
+	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
+	if err != nil || !strings.Contains(template, setupLocalScope) || len(candidates) != 1 || len(candidates[0].Unsupported) == 0 {
 		t.Fatalf("uninspectable workflow silently fell back to a different test scope: %v\n%s", err, template)
 	}
 }
@@ -81,7 +80,7 @@ func TestWorkflowScannerOnlyReadsImmediateWorkflowFiles(t *testing.T) {
 	if len(candidates) != 1 {
 		t.Fatalf("nested workflow support data was imported as execution scope: %+v", candidates)
 	}
-	if selected := automaticSetupSelection(candidates).Imported; selected == nil {
+	if _, err := selectSetupImport(candidates[0].ID, candidates); err != nil {
 		t.Fatal("nested support data blocked the actual workflow")
 	}
 }
@@ -102,8 +101,8 @@ func TestWorkflowUnknownBuildScopeLanguageFallbackReportsUncoveredScope(t *testi
 			if len(candidates) != 1 || !candidates[0].ScopeUnknown {
 				t.Fatalf("unknown execution structure lost its scope diagnostic: %+v", candidates)
 			}
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates)
-			if err != nil || !strings.Contains(template, "# Ready CI setup scope: language default only") || !strings.Contains(template, "# Not imported: "+strconv.Quote(candidates[0].ID)) {
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
+			if err != nil || !strings.Contains(template, setupLocalScope) {
 				t.Fatalf("uninspectable build job silently fell back to generic Go tests: %v\n%s", err, template)
 			}
 		}
@@ -424,9 +423,6 @@ func TestWorkflowMatrixPinnedPopular50Sources(t *testing.T) {
 			writeFileForRepoMapTest(t, filepath.Join(repo, filepath.FromSlash(fixture.SourcePath)), string(data))
 			writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module fixture\n\ngo 1.27.2\n")
 			candidates := setupImportCandidates(repo, "github-actions")
-			if selection := automaticSetupSelection(candidates); selection.Imported != nil || selection.Reason == "" {
-				t.Fatalf("authentic multiple scopes became an automatic single variant: %+v", selection)
-			}
 			parentName, want := "build", 3
 			if fixture.Repository == "sveltejs/svelte" {
 				parentName, want = "Tests", 5

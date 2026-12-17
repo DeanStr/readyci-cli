@@ -46,7 +46,7 @@ func TestWorkflowImportRejectsHistoryCheckoutRequirements(t *testing.T) {
 			if len(candidates) != 1 {
 				t.Fatalf("candidates=%+v", candidates)
 			}
-			_, err := validateSetupImport(candidates[0])
+			_, err := selectSetupImport(candidates[0].ID, candidates)
 			blocked := depth != "1" && depth != "'1'"
 			if (err != nil) != blocked {
 				t.Fatalf("depth=%s error=%v", depth, err)
@@ -92,7 +92,7 @@ func TestSetupImportRuntimeInferenceStaysInsideRepository(t *testing.T) {
 	}
 	for _, dir := range []string{outside, traversal, "linked", "local"} {
 		candidate := repoImportCandidate{WorkingDirectories: []string{dir}}
-		if runtimes := setupImportRuntimes(repo, candidate); len(runtimes) != 0 {
+		if runtimes := setupImportManifestRuntimes(repo, candidate); len(runtimes) != 0 {
 			t.Fatalf("inferred runtimes outside uploaded source via %q: %v", dir, runtimes)
 		}
 		if targets := setupImportRustTargetPaths(repo, candidate); len(targets) != 0 {

@@ -7,19 +7,8 @@ import (
 )
 
 func remoteCIProjectTemplate(projectID, image string) string {
-	return remoteCIProjectTemplateWithProfile(projectID, image, "remote-ci")
-}
-
-func remoteCIProjectTemplateWithProfile(projectID, image, profile string) string {
 	image = strings.TrimSpace(image)
-	networkMode := "none"
-	if profile == "strict" {
-		networkMode = "none"
-	}
-	imageLine := fmt.Sprintf(`# Uncomment after your worker advertises this image:
-# image: %s
-
-`, strconv.Quote(remoteCIToolchainImage))
+	imageLine := ""
 	if image != "" {
 		imageLine = fmt.Sprintf("image: %s\n\n", strconv.Quote(image))
 	}
@@ -30,24 +19,14 @@ project_id: %s
   # Built-in filtering excludes .env*, build outputs, and dependency directories.
   exclude: [".npmrc*", "test-results", "tmp"]
 
-cache:
-  mode: cache-only
-  paths:
-    - target
-    - ~/.npm
-
-artifacts:
-  paths:
-    - coverage/**
-    - test-results/**
-
-# Add the repository's documented test command before running a check.
-# Use setup --preview --json to inspect existing CI and Make entrypoints.
+# Replace {} with your test check, for example
+#   test:
+#     command: go test ./...
 checks: {}
 
 network:
-  mode: %s
-`, strconv.Quote(projectID), imageLine, networkMode)
+  mode: none
+`, strconv.Quote(projectID), imageLine)
 }
 
 func remoteCIProjectTemplateWithStandardHelpers(projectID, image, profile string) string {

@@ -44,6 +44,7 @@ type checkStepReport struct {
 }
 
 type checkDryRunReport struct {
+	PlannedDependencyChecks []string                      `json:"planned_dependency_checks"`
 	DependencyCheck         string                        `json:"dependency_check,omitempty"`
 	RuntimeRequirements     map[string]string             `json:"runtime_requirements,omitempty"`
 	EnvironmentRequirements []string                      `json:"environment_requirements,omitempty"`
@@ -167,10 +168,11 @@ func printCheckListReport(report checkListReport) {
 	}
 }
 
-func buildCheckDryRunReport(ctx context.Context, cwd string, cfg config.ProjectConfig, configPath string, plan checkRunPlan) (checkDryRunReport, error) {
+func buildCheckDryRunReport(ctx context.Context, cwd string, cfg config.ProjectConfig, configPath string, plan checkRunPlan, upload ...checkRunPlan) (checkDryRunReport, error) {
 	syncReport, err := buildSyncDryRunReport(ctx, cwd, cfg, configPath, syncDryRunOptions{
-		CheckName:  plan.Name,
-		ChangeMode: plan.Options.ChangeMode,
+		UploadPlans: upload,
+		CheckName:   plan.Name,
+		ChangeMode:  plan.Options.ChangeMode,
 	})
 	if err != nil {
 		return checkDryRunReport{}, err

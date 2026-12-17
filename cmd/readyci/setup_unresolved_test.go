@@ -37,14 +37,15 @@ var setupUnresolvedShapes = []setupUnresolvedShape{
 	{
 		// Java is a supported runtime family; the image's JDK is required.
 		name:  "Maven workflow",
+		args:  []string{"--candidate", setupSavedImportCandidate},
 		files: map[string]string{"pom.xml": "<project/>\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: mvn -B test\n")},
 		check: "test",
 	},
 	{
 		name:  "Ruby workflow with a version file",
-		files: map[string]string{"Gemfile": "source 'https://rubygems.org'\n", ".ruby-version": "3.3.0\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: bundle exec rake test\n")},
+		files: map[string]string{"Gemfile": "source 'https://rubygems.org'\n", ".ruby-version": "jruby-9.4.0.0\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: bundle exec rake test\n")},
 		args:  []string{"--candidate", "github-actions:.github/workflows/ci.yml:test"},
-		check: "test", kinds: []string{setupUnresolvedRuntimeFamilyUnsupported}, subjects: []string{"ruby"}, declared: "3.3.0",
+		check: "test", kinds: []string{setupUnresolvedRuntimeDeclarationNotApplied}, subjects: []string{"ruby"}, declared: "jruby-9.4.0.0",
 	},
 	{
 		name:  "stable Rust channel",
@@ -58,11 +59,13 @@ var setupUnresolvedShapes = []setupUnresolvedShape{
 	},
 	{
 		name:  "setup-node lts/* workflow",
+		args:  []string{"--candidate", setupSavedImportCandidate},
 		files: map[string]string{"package.json": setupAdvisoryNodeTest, "package-lock.json": "{}\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - uses: actions/setup-node@v4\n        with:\n          node-version: lts/*\n      - run: npm ci\n      - run: npm test\n")},
 		check: "test", kinds: []string{setupUnresolvedRuntimeDeclarationNotApplied}, subjects: []string{"node"}, declared: "lts/*",
 	},
 	{
 		name:  "Python workflow without dependency installation",
+		args:  []string{"--candidate", setupSavedImportCandidate},
 		files: map[string]string{"pyproject.toml": "[project]\nname = \"fixture\"\nversion = \"0\"\nrequires-python = \"~=3.9\"\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: python -m pytest\n")},
 		check: "test", kinds: []string{setupUnresolvedDependencyPreparationUnknown, setupUnresolvedRuntimeDeclarationNotApplied}, subjects: []string{"python"}, declared: "~=3.9",
 	},
@@ -87,6 +90,7 @@ var setupUnresolvedShapes = []setupUnresolvedShape{
 func writeSetupUnresolvedShape(t *testing.T, shape setupUnresolvedShape) {
 	t.Helper()
 	chdirCLITestRepo(t, "unresolved")
+	runGitForCLITest(t, "init")
 	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
 	t.Setenv("READYCI_API_TOKEN", "")
 	for path, content := range shape.files {
@@ -129,7 +133,8 @@ func checkSetupUnresolvedShape(t *testing.T, shape setupUnresolvedShape, report 
 	if setupWarningsRepeatUnresolvedNotes(environment) {
 		t.Fatalf("environment warnings repeat unresolved notes: %v", environment.Warnings)
 	}
-	for _, candidate := range report.ImportCandidates {
+	if report.ImportScope != nil {
+		candidate := report.ImportScope.Selected
 		for _, note := range append(append([]string(nil), candidate.RuntimeNotes...), candidate.Requirements...) {
 			for _, item := range candidate.Unresolved {
 				if note == item.Note() {
@@ -275,9 +280,9 @@ func TestSetupPreviewTextStatesMilestones(t *testing.T) {
 		authenticated bool
 		want          string
 	}{
-		{name: "compatible runner with unresolved item", shape: setupUnresolvedShapes[0], authenticated: true, want: "readiness: configuration generated and runner compatible, but the unresolved item listed is unconfirmed until the first run produces test feedback."},
-		{name: "offline with unresolved items", shape: setupUnresolvedShapes[6], want: "readiness: configuration generated; runner compatibility not checked until you sign in; the 2 unresolved items listed are unconfirmed until the first run produces test feedback."},
-		{name: "compatible runner without unresolved items", shape: setupUnresolvedShapes[len(setupUnresolvedShapes)-1], authenticated: true, want: "readiness: configuration generated and runner compatible; the first run confirms that the tests produce feedback."},
+		{name: "compatible runner with unresolved item", shape: setupUnresolvedShapes[0], authenticated: true, want: "readiness: Configuration generated. Runner compatible. Review unresolved items. Confirm test execution in the run output."},
+		{name: "offline with unresolved items", shape: setupUnresolvedShapes[6], want: "readiness: Configuration generated. Runner compatibility unchecked. Review unresolved items. Confirm test execution in the run output."},
+		{name: "compatible runner without unresolved items", shape: setupUnresolvedShapes[len(setupUnresolvedShapes)-1], authenticated: true, want: "readiness: Configuration generated. Runner compatible. Confirm test execution in the run output."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeSetupUnresolvedShape(t, tc.shape)
@@ -331,12 +336,12 @@ func TestGuidedSetupStatesUnresolvedItemsBeforeOfferingToRun(t *testing.T) {
 	defer server.Close()
 	var output bytes.Buffer
 	if _, err := captureStdoutForCLITest(t, func() error {
-		return guidedSetup(setupOptions{APIURL: server.URL, APIToken: "pfl_execution_fixture", Profile: "remote-ci", Detect: true}, strings.NewReader("\ny\nn\n"), &output, false)
+		return guidedSetup(setupOptions{APIURL: server.URL, APIToken: "pfl_execution_fixture", Profile: "remote-ci", Detect: true}, strings.NewReader("y\nn\n"), &output, false)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	text := output.String()
-	readiness := strings.Index(text, "Readiness: configuration generated and runner compatible, but the unresolved item listed is unconfirmed until the first run produces test feedback.")
+	readiness := strings.Index(text, "Readiness: Configuration generated. Runner compatible. Review unresolved items. Confirm test execution in the run output.")
 	prompt := strings.Index(text, "Run this check remotely?")
 	if readiness < 0 || prompt < readiness {
 		t.Fatalf("guided setup did not state unresolved items before offering to run:\n%s", text)

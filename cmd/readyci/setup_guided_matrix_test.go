@@ -14,9 +14,8 @@ func TestGuidedSetupMatrixOverlaySavesExactPreviewAndScope(t *testing.T) {
 	options, runs := newGuidedSetupReviewFixture(t)
 	writeGuidedMatrixOverlayFixture(t)
 	selected := guidedMatrixOverlayCandidate(t)
-	previewOptions := options
-	previewOptions.ImportCandidate = selected.ID
-	preview, err := buildSetupReport(previewOptions)
+	options.ImportCandidate = selected.ID
+	preview, err := buildSetupReport(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +33,7 @@ func TestGuidedSetupMatrixOverlaySavesExactPreviewAndScope(t *testing.T) {
 		t.Fatalf("report hides concrete selected or omitted matrix values: %s", reportOutput)
 	}
 	var output bytes.Buffer
-	if err := guidedSetup(options, strings.NewReader(selected.ID+"\ny\nn\n"), &output, false); err != nil {
+	if err := guidedSetup(options, strings.NewReader("y\nn\n"), &output, false); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := os.ReadFile(".readyci.yml")
@@ -71,7 +70,8 @@ func TestGuidedSetupMatrixOverlayDeclineLeavesConfigurationAbsent(t *testing.T) 
 	writeGuidedMatrixOverlayFixture(t)
 	selected := guidedMatrixOverlayCandidate(t)
 	var output bytes.Buffer
-	if err := guidedSetup(options, strings.NewReader(selected.ID+"\nn\n"), &output, false); err != nil {
+	options.ImportCandidate = selected.ID
+	if err := guidedSetup(options, strings.NewReader("n\n"), &output, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(".readyci.yml"); !os.IsNotExist(err) || runs.Load() != 0 {

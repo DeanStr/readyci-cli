@@ -3,7 +3,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -32,12 +31,13 @@ type setupReport struct {
 	Environment      *setupEnvironmentReport `json:"environment,omitempty"`
 	RuntimePins      map[string]string       `json:"runtime_pins,omitempty"`
 
-	warmProfileAvailable   bool
-	affectedAuditAvailable bool
-	authError              error
-	configError            error
-	scopeCandidates        []repoImportCandidate
-	configGenerated        bool
+	generatedItems  []setupUnresolvedItem
+	unsavedProposal bool
+	savedState      *setupConfigState
+	authError       error
+	configError     error
+	config          config.ProjectConfig
+	plan            *checkRunPlan
 }
 
 func setupCommand(args []string) error {
@@ -50,15 +50,15 @@ func setupCommand(args []string) error {
 	image := fs.String("image", "", "runner image for the generated configuration")
 	networkAllowlist := fs.String("network-allowlist", "", "replace generated network policy with this reviewed comma-separated allowlist for the entire check")
 	var runtimeSelections stringSliceFlag
-	fs.Var(&runtimeSelections, "runtime", "pin an imported workflow runtime numerically, e.g. node=24 or python=3.12; repeatable for node, go, python, java, pnpm")
+	fs.Var(&runtimeSelections, "runtime", "pin an imported workflow runtime numerically, e.g. node=24 or python=3.12; repeatable for node, go, python, java, ruby, pnpm")
 	printConfig := fs.Bool("print", false, "print starter configuration without authentication, network access, or writes")
 	preview := fs.Bool("preview", false, "inspect setup without writing files, signing in, or running checks")
 	yes := fs.Bool("yes", false, "save configuration and run the first check without prompts; requires authentication")
 	runCheck := fs.Bool("run", false, "preview and run the selected remote check")
 	writeConfig := fs.Bool("write-config", false, "write .readyci.yml when no config exists")
-	detect := fs.Bool("detect", true, "detect common project checks when writing config")
-	importSource := fs.String("import", "", "select an existing command from make or github-actions")
-	importCandidate := fs.String("candidate", "", "import candidate ID from setup --preview --json")
+	detect := fs.Bool("detect", true, "suggest checks from root Make targets and Go, Rust or Node.js projects")
+	importSource := fs.String("import", "", "list existing commands with --preview --import make or github-actions")
+	importCandidate := fs.String("candidate", "", "import one ID from setup --preview --import SOURCE")
 	force := fs.Bool("force", false, "allow replacing existing Ready CI configuration")
 	makefile := fs.Bool("makefile", false, "print Makefile wrapper targets for Ready CI")
 	writeMakefile := fs.Bool("write-makefile", false, "write Ready CI Makefile wrapper targets to readyci.mk")
@@ -79,7 +79,11 @@ func setupCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(runtimePins) > 0 && (!*detect || *makefile || *helper != "" || *writeMakefile || *writeHelpers || *importSource == "make") {
+	helperName := strings.TrimSpace(*helper)
+	scaffold := *makefile || helperName != ""
+	helperOutput := scaffold || *writeMakefile || *writeHelpers || *writeHelper
+	importing := *importSource != "" || *importCandidate != ""
+	if len(runtimePins) > 0 && (!*detect || helperOutput || *importSource == "make") {
 		return cliConfigError("--runtime requires detected workflow setup without helper output", nil)
 	}
 	var reviewedNetwork []string
@@ -89,145 +93,40 @@ func setupCommand(args []string) error {
 		if err != nil {
 			return err
 		}
-		if *makefile || *helper != "" || *writeMakefile || *writeHelpers {
+		if helperOutput {
 			return cliConfigError("--network-allowlist configures generated project checks and cannot be combined with helper output", nil)
 		}
 	}
 	if *importSource != "" && *importSource != "make" && *importSource != "github-actions" {
 		return cliConfigError("--import must be make or github-actions", nil)
 	}
-	if (*importSource != "" || *importCandidate != "") && (!*detect || *makefile || *helper != "" || *writeMakefile || *writeHelpers) {
+	if importing && (!*detect || helperOutput) {
 		return cliConfigError("import selection requires detected setup without helper output", nil)
 	}
-	explicitAction := flagProvided(fs, "write-config") || flagProvided(fs, "run") || *writeMakefile || *writeHelpers || *writeHelper
-	if (*importSource != "" || *importCandidate != "") && explicitAction && *importCandidate == "" {
-		return cliConfigError("explicit import actions require --candidate ID", nil)
+	if len(runtimePins) > 0 && !importing {
+		return cliConfigError("--runtime requires --candidate ID or --preview --import github-actions", nil)
 	}
-	if (*importSource != "" || *importCandidate != "") && *runCheck && !*writeConfig {
+	explicitAction := flagProvided(fs, "write-config") || flagProvided(fs, "run") || *writeMakefile || *writeHelpers || *writeHelper
+	if *importSource != "" && *importCandidate == "" && (explicitAction || !*preview && !*jsonOutput) {
+		return cliConfigError("--import requires --candidate ID. List commands with readyci setup --preview --import "+*importSource, nil)
+	}
+	if importing && *runCheck && !*writeConfig {
 		return cliConfigError("running an imported candidate requires saving it with --write-config, or use guided setup", nil)
 	}
-	inspection := *preview || *printConfig || *jsonOutput || *makefile || *helper != ""
+	inspection := *preview || *printConfig || *jsonOutput || scaffold
 	if *yes && (explicitAction || inspection) {
 		return cliConfigError("--yes runs guided setup; do not combine it with preview, JSON, or explicit write/run options", nil)
 	}
-	if *preview && (explicitAction || *printConfig || *makefile || *helper != "") {
+	if *preview && (explicitAction || *printConfig || scaffold) {
 		return cliConfigError("--preview cannot be combined with writes, execution, or helper output", nil)
 	}
-	if *runCheck && (*jsonOutput || *makefile || *helper != "" || *writeHelper) {
+	if *runCheck && (*jsonOutput || scaffold || *writeHelper) {
 		return cliConfigError("--run cannot be combined with --json or helper output; use readyci check --json for execution", nil)
-	}
-	if *printConfig {
-		if *runCheck || *writeConfig || *writeMakefile || *writeHelpers || *writeHelper || *makefile || *helper != "" || *jsonOutput {
-			return cliConfigError("--print cannot be combined with execution, writes, helper output, or --json", nil)
-		}
-		project := resolveSetupProjectID(*projectID, config.ProjectConfig{})
-		if err := validateControlFreeValue("project_id", project); err != nil {
-			return err
-		}
-		if *detect {
-			options := setupOptions{Detect: true, Image: *image, Profile: *profile, ImportSource: *importSource, ImportCandidate: *importCandidate, NetworkAllowlist: reviewedNetwork, RuntimePins: runtimePins}
-			allCandidates := setupImportCandidates(".", "", runtimePins)
-			candidates := filterSetupImportCandidates(allCandidates, options.ImportSource)
-			var template string
-			var err error
-			if options.ImportSource != "" || options.ImportCandidate != "" {
-				var selected *repoImportCandidate
-				selected, err = selectSetupImport(options, candidates, nil, io.Discard, true)
-				if err == nil {
-					template = setupImportedTemplateWithScope(".", options, project, *selected, allCandidates)
-				}
-			} else {
-				template, err = setupDetectedTemplate(".", project, options, candidates)
-			}
-			if err != nil {
-				return err
-			}
-			template, err = applySetupNetworkPolicy(template, options)
-			if err != nil {
-				return err
-			}
-			fmt.Print(template)
-		} else {
-			template, err := applySetupNetworkPolicy(remoteCIProjectTemplateWithProfile(project, *image, *profile), setupOptions{NetworkAllowlist: reviewedNetwork})
-			if err != nil {
-				return err
-			}
-			fmt.Print(template)
-		}
-		return nil
-	}
-	if *makefile && *writeConfig {
-		return cliConfigError("--makefile cannot be combined with --write-config", nil)
-	}
-	if *makefile && *writeMakefile {
-		return cliConfigError("--makefile cannot be combined with --write-makefile", nil)
-	}
-	if *makefile && *writeHelper {
-		return cliConfigError("--makefile cannot be combined with --write-helper", nil)
-	}
-	if *makefile && *writeHelpers {
-		return cliConfigError("--makefile cannot be combined with --write-helpers", nil)
-	}
-	if *writeHelper && strings.TrimSpace(*helper) == "" {
-		return cliConfigError("--write-helper requires --helper NAME", nil)
-	}
-	if *writeHelper && *writeHelpers {
-		return cliConfigError("use either --write-helper or --write-helpers, not both", nil)
-	}
-	if strings.TrimSpace(*helper) != "" && *writeConfig {
-		return cliConfigError("--helper cannot be combined with --write-config", nil)
-	}
-	if strings.TrimSpace(*helper) != "" && *writeMakefile {
-		return cliConfigError("--helper cannot be combined with --write-makefile", nil)
-	}
-	if strings.TrimSpace(*helper) != "" && *writeHelpers {
-		return cliConfigError("--helper cannot be combined with --write-helpers", nil)
-	}
-	if *makefile {
-		if *jsonOutput {
-			return cliConfigError("--json cannot be combined with --makefile", nil)
-		}
-		if strings.TrimSpace(*helper) != "" {
-			return cliConfigError("--makefile cannot be combined with --helper", nil)
-		}
-		projectArg := ""
-		if flagProvided(fs, "project") {
-			projectArg = *projectID
-		}
-		project := resolveSetupProjectID(projectArg, config.ProjectConfig{})
-		if err := validateControlFreeValue("project_id", project); err != nil {
-			return err
-		}
-		fmt.Print(setupMakefileScaffold(normalizeAPIURL(*apiURL), project))
-		return nil
-	}
-	if strings.TrimSpace(*helper) != "" {
-		if *jsonOutput {
-			return cliConfigError("--json cannot be combined with --helper", nil)
-		}
-		path, content, err := setupHelperScript(*helper)
-		if err != nil {
-			return cliConfigError(err.Error(), err)
-		}
-		if *writeHelper {
-			if err := writeSetupHelperScript(path, content, *force); err != nil {
-				return err
-			}
-			fmt.Printf("wrote: %s\n", path)
-			return nil
-		}
-		fmt.Print(content)
-		return nil
-	}
-
-	reportProjectID := *projectID
-	if !flagProvided(fs, "project") {
-		reportProjectID = ""
 	}
 	options := setupOptions{
 		APIURL:           *apiURL,
 		APIToken:         *apiToken,
-		ProjectID:        reportProjectID,
+		ProjectID:        *projectID,
 		CheckName:        *checkName,
 		Profile:          *profile,
 		Image:            *image,
@@ -240,7 +139,31 @@ func setupCommand(args []string) error {
 		ImportCandidate:  *importCandidate,
 		NetworkAllowlist: reviewedNetwork,
 		RuntimePins:      runtimePins,
-		variantAdmission: newSetupVariantAdmission(*apiURL, *apiToken),
+	}
+	if *printConfig {
+		if *runCheck || *writeConfig || helperOutput || *jsonOutput {
+			return cliConfigError("--print cannot be combined with execution, writes, helper output, or --json", nil)
+		}
+		project := resolveSetupProjectID(*projectID, config.ProjectConfig{})
+		if err := validateControlFreeValue("project_id", project); err != nil {
+			return err
+		}
+		root, err := setupProposalRoot()
+		if err != nil {
+			return err
+		}
+		proposal, err := proposeSetupConfig(root, project, options)
+		if err != nil {
+			return err
+		}
+		fmt.Print(proposal.ProposedConfig)
+		return nil
+	}
+	if !flagProvided(fs, "project") {
+		options.ProjectID = ""
+	}
+	if scaffold || *writeHelper {
+		return setupHelperOutput(options, *makefile, helperName, *writeHelper, *jsonOutput)
 	}
 	if !explicitAction && !inspection {
 		if !*yes && !term.IsTerminal(int(os.Stdin.Fd())) {
@@ -262,5 +185,57 @@ func setupCommand(args []string) error {
 		}
 		return setupCheck(options, report, false)
 	}
+	return nil
+}
+
+func setupHelperOutput(options setupOptions, makefile bool, helper string, writeHelper, jsonOutput bool) error {
+	mode := "--helper"
+	if makefile {
+		mode = "--makefile"
+		if writeHelper {
+			return cliConfigError("--makefile cannot be combined with --write-helper", nil)
+		}
+		if helper != "" {
+			return cliConfigError("--makefile cannot be combined with --helper", nil)
+		}
+	}
+	if writeHelper && helper == "" {
+		return cliConfigError("--write-helper requires --helper NAME", nil)
+	}
+	if writeHelper && options.WriteHelpers {
+		return cliConfigError("use either --write-helper or --write-helpers, not both", nil)
+	}
+	if options.WriteConfig {
+		return cliConfigError(mode+" cannot be combined with --write-config", nil)
+	}
+	if options.WriteMakefile {
+		return cliConfigError(mode+" cannot be combined with --write-makefile", nil)
+	}
+	if options.WriteHelpers {
+		return cliConfigError(mode+" cannot be combined with --write-helpers", nil)
+	}
+	if jsonOutput {
+		return cliConfigError("--json cannot be combined with "+mode, nil)
+	}
+	if makefile {
+		project := resolveSetupProjectID(options.ProjectID, config.ProjectConfig{})
+		if err := validateControlFreeValue("project_id", project); err != nil {
+			return err
+		}
+		fmt.Print(setupMakefileScaffold(options.APIURL, project))
+		return nil
+	}
+	path, content, err := setupHelperScript(helper)
+	if err != nil {
+		return cliConfigError(err.Error(), err)
+	}
+	if writeHelper {
+		if err := writeSetupHelperScript(path, content, options.Force); err != nil {
+			return err
+		}
+		fmt.Printf("wrote: %s\n", path)
+		return nil
+	}
+	fmt.Print(content)
 	return nil
 }

@@ -114,6 +114,10 @@ func buildAgentPlanReport(apiURL, projectID, checkName, goal, intentFlag, change
 		report := explicitDependencyWarmAgentPlanReport(
 			cfg, path, loaded, recommendation, warmPlans, goal, intent, intentFlag, changes,
 		)
+		report.Warnings, err = agentPreparationWarnings(warmPlans, nil)
+		if err != nil {
+			return agentPlanReport{}, err
+		}
 		report.Warnings = append(report.Warnings, agentSourceViewWarnings(build)...)
 		return report, nil
 	}
@@ -131,7 +135,11 @@ func buildAgentPlanReport(apiURL, projectID, checkName, goal, intentFlag, change
 	if err != nil {
 		return agentPlanReport{}, err
 	}
-	warnings := append(agentSourceViewWarnings(build), agentPreparationWarnings(warmPlans)...)
+	preparation, err := agentPreparationWarnings([]checkRunPlan{plan}, warmPlans)
+	if err != nil {
+		return agentPlanReport{}, err
+	}
+	warnings := append(agentSourceViewWarnings(build), preparation...)
 	variantNames := make([]string, 0, len(plan.Variants))
 	for _, variant := range plan.Variants {
 		if variant.Name != "" {

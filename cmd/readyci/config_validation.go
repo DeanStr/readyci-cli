@@ -69,7 +69,7 @@ func validateProjectConfigSemantics(cfg config.ProjectConfig, configPath string)
 			return fmt.Errorf("network.warm_mode must be default or allowlist")
 		}
 		if err := validateNetworkAllowlistUse(cfg.Network.WarmMode, cfg.Network.WarmAllowlist); err != nil {
-			return fmt.Errorf("network warm profile: %w", err)
+			return fmt.Errorf("network.warm_allowlist: %w", err)
 		}
 	}
 	if err := validateServiceConfigs(cfg.Services); err != nil {

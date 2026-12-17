@@ -45,7 +45,7 @@ func TestSetupNativeSelectionDoesNotBypassConditionalRootMakeTests(t *testing.T)
 			if !found {
 				t.Fatalf("fixture lost its unsupported logical root entrypoint: %+v", candidates)
 			}
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates)
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
 			if err == nil || template != "" || !strings.Contains(err.Error(), "configuration required") || !strings.Contains(err.Error(), wantID) {
 				t.Fatalf("conditional root scope was bypassed: template=%q err=%v", template, err)
 			}
@@ -92,7 +92,7 @@ func TestSetupNativeSelectionKeepsGoDefaultsWithoutConditionalRootTests(t *testi
 			if tc.nestedMake != "" {
 				writeFileForRepoMapTest(t, filepath.Join(repo, "component", "Makefile"), tc.nestedMake)
 			}
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,7 +118,7 @@ func TestSetupNativeSelectionAcceptsInternalMakefileSymlink(t *testing.T) {
 	if err := os.Symlink("build/entry.mk", filepath.Join(repo, "Makefile")); err != nil {
 		t.Fatal(err)
 	}
-	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestSetupNativeSelectionCanUseAConcreteUpstreamJob(t *testing.T) {
 	writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module example.test/fixture\n")
 	writeFileForRepoMapTest(t, filepath.Join(repo, "Makefile"), "ifdef ENABLE_TESTS\ntest:\n\thack/run-tests.sh\nendif\n")
 	writeFileForRepoMapTest(t, filepath.Join(repo, ".github", "workflows", "ci.yml"), "jobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./pkg/unit/...\n")
-	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+	template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:unit")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestSetupNativeSelectionRespectsMakeTargetPrecedence(t *testing.T) {
 			writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module example.test/fixture\n")
 			writeFileForRepoMapTest(t, filepath.Join(repo, tc.firstFile), tc.firstSource)
 			writeFileForRepoMapTest(t, filepath.Join(repo, "Makefile"), tc.lowerSource)
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
+			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
 			if tc.wantError {
 				if err == nil || !strings.Contains(err.Error(), "defined conditionally") {
 					t.Fatalf("conditional test scope was bypassed: template=%s err=%v", template, err)
@@ -182,5 +182,27 @@ func TestSetupNativeSelectionRespectsMakeTargetPrecedence(t *testing.T) {
 				t.Fatalf("selected Make command = %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestSetupRootMakePreservesCheckoutSpelling(t *testing.T) {
+	for _, name := range []string{"Makefile", "makefile", "GNUmakefile"} {
+		repo := t.TempDir()
+		writeFileForRepoMapTest(t, filepath.Join(repo, name), "test:\n\tgo test ./...\n")
+		m, err := setupRootMake(repo)
+		if err != nil || len(m.Targets) != 1 || m.Targets[0].Path != name {
+			t.Errorf("%s: %v %v", name, m.Targets, err)
+		}
+	}
+}
+
+func TestSetupRubyInvocationRequiresExecution(t *testing.T) {
+	for _, cmd := range []string{"ruby -c bin/rspec", "ruby -wc bin/rspec", "ruby -c -S rake test", "bundle exec ruby -c bin/rails test", "ruby --version bin/rspec"} {
+		if shellCommandLooksLikeVerification(cmd) {
+			t.Errorf("does not run tests: %s", cmd)
+		}
+	}
+	if !shellCommandLooksLikeVerification("ruby -Ici bin/rspec") {
+		t.Error("missed executable RSpec binstub")
 	}
 }

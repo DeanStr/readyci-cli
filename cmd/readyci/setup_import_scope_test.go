@@ -111,13 +111,18 @@ func TestSourceFilteredImportStillDisclosesUpstreamJobs(t *testing.T) {
     steps:
       - run: go test -tags=integration ./...
 `)
-	options.ImportSource, options.ImportCandidate = "make", "make:Makefile:unit"
+	options.ImportSource = "make"
 	report, err := buildSetupReport(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(report.ImportCandidates) != 1 || report.ImportCandidates[0].Source != "make" {
 		t.Fatalf("selection filter was not retained: %+v", report.ImportCandidates)
+	}
+	options.ImportCandidate = report.ImportCandidates[0].ID
+	report, err = buildSetupReport(options)
+	if err != nil || len(report.ImportCandidates) != 0 {
+		t.Fatalf("expected only the selected scope: %+v %v", report, err)
 	}
 	if report.ImportScope == nil || len(report.ImportScope.Omitted) != 1 || report.ImportScope.Omitted[0].ID != "github-actions:.github/workflows/integration.yml:integration" {
 		t.Fatalf("source filter erased omitted upstream scope: %+v", report.ImportScope)

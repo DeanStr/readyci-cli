@@ -112,6 +112,7 @@ func prepareWarmChecks(ctx context.Context, names []string, cfg config.ProjectCo
 			prepared.WarmPlans = append(prepared.WarmPlans, groups...)
 			continue
 		}
+		warm.UsesWarmNetwork = true
 		warm.Options.SecretsRequested = boolPtr(false)
 		prepared.WarmPlans = append(prepared.WarmPlans, warm)
 		if !skipConfirm {

@@ -87,12 +87,11 @@ type repoWorkflowMap struct {
 }
 
 type repoWorkflowJob struct {
+	changeJobOrder       int                     // One-based upstream order, zero outside push and pull request jobs.
 	ID                   string                  `json:"id,omitempty"`
 	ScopeUnknown         bool                    `json:"scope_unknown,omitempty"`
 	ParentJobID          string                  `json:"parent_job_id,omitempty"`
 	Matrix               map[string]string       `json:"matrix,omitempty"`
-	MatrixIndex          int                     `json:"-"`
-	ScheduledOnly        bool                    `json:"-"`
 	Timeout              string                  `json:"timeout,omitempty"`
 	RuntimeRequirements  map[string]string       `json:"runtime_requirements,omitempty"`
 	RuntimePins          map[string]string       `json:"runtime_pins,omitempty"`
@@ -166,11 +165,10 @@ type repoOpenAPIMap struct {
 }
 
 type repoImportCandidate struct {
+	changeJobOrder       int                   // One-based upstream order, zero outside push and pull request jobs.
 	ScopeUnknown         bool                  `json:"scope_unknown,omitempty"`
 	ParentJobID          string                `json:"parent_job_id,omitempty"`
 	Matrix               map[string]string     `json:"matrix,omitempty"`
-	MatrixIndex          int                   `json:"-"`
-	ScheduledOnly        bool                  `json:"-"`
 	RunSteps             []repoWorkflowRunStep `json:"run_steps,omitempty"`
 	Prepare              []string              `json:"prepare,omitempty"`
 	Timeout              string                `json:"timeout,omitempty"`
@@ -178,7 +176,6 @@ type repoImportCandidate struct {
 	RuntimePins          map[string]string     `json:"runtime_pins,omitempty"`
 	RuntimeNotes         []string              `json:"runtime_notes,omitempty"`
 	Unresolved           []setupUnresolvedItem `json:"unresolved,omitempty"`
-	TestEntrypoint       bool                  `json:"test_entrypoint,omitempty"`
 	AutomaticUnsupported []string              `json:"automatic_unsupported,omitempty"`
 	Runtimes             []string              `json:"runtimes,omitempty"`
 	WorkingDirectories   []string              `json:"working_directories,omitempty"`
@@ -192,9 +189,6 @@ type repoImportCandidate struct {
 	Evidence             []string              `json:"evidence,omitempty"`
 	Requirements         []string              `json:"requirements,omitempty"`
 	Unsupported          []string              `json:"unsupported,omitempty"`
-	// DeclaredTests records a syntactic test command that static package
-	// inspection could not confirm; it still declares test scope.
-	DeclaredTests bool `json:"-"`
 	// WorkflowUnresolved is the part of Unresolved that comes from the
 	// upstream job itself (its action runtime selectors) rather than from the
 	// check generated for it. The saved check does not carry these, so setup

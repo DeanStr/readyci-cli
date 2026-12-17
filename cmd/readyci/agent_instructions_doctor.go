@@ -7,13 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/DeanStr/readyci-cli/pkg/config"
 )
 
 type agentInstructionsDoctorReport struct {
-	SchemaVersion string                         `json:"schema_version"`
-	Status        string                         `json:"status"`
-	Checks        []agentInstructionsDoctorCheck `json:"checks"`
-	Warnings      []agentWarning                 `json:"warnings,omitempty"`
+	configured, hasProject bool
+	SchemaVersion          string                         `json:"schema_version"`
+	Status                 string                         `json:"status"`
+	Checks                 []agentInstructionsDoctorCheck `json:"checks"`
+	Warnings               []agentWarning                 `json:"warnings,omitempty"`
 }
 
 type agentInstructionsDoctorCheck struct {
@@ -83,6 +86,14 @@ func buildAgentInstructionsDoctorReport(agentsFile string) agentInstructionsDoct
 		instructionText += "\n" + text
 		if strings.HasSuffix(filepath.ToSlash(path), "/skills/readyci-verify/SKILL.md") {
 			skillTexts[path] = text
+			for _, ref := range skillReferences() {
+				refPath := filepath.Join(filepath.Dir(path), ref.path)
+				data, err := os.ReadFile(refPath)
+				if err != nil || string(data) != ref.text {
+					report.Status = "fail"
+					report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "skill_reference", Path: refPath, Status: "fail", Message: "missing or outdated reference. Reinstall this skill with readyci agent instructions install"})
+				}
+			}
 		}
 		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "instructions_file", Status: "ok", Path: path, Message: "file is installed"})
 		if tokenLeakLike(text) {
@@ -112,24 +123,28 @@ func buildAgentInstructionsDoctorReport(agentsFile string) agentInstructionsDoct
 			report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "skill_copies_match", Status: "ok", Message: "installed Ready CI skill copies match"})
 		}
 	}
-	loaded, err := loadProjectConfigOrInfer(".")
+	cfg, path, err := config.LoadProjectConfig(".")
 	if err != nil {
 		report.Status = "fail"
 		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "readyci_config", Status: "fail", Message: err.Error()})
 		return report
 	}
-	if err := validateProjectConfigForConfigPath(loaded.Config, loaded.Path); err != nil {
-		report.Status = "fail"
-		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "readyci_config", Status: "fail", Path: loaded.Path, Message: err.Error()})
-	} else if loaded.Inferred {
-		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "readyci_config", Status: "warn", Message: "no Ready CI config found; repository signals can infer a temporary plan"})
-	} else {
-		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "readyci_config", Status: "ok", Path: loaded.Path, Message: "Ready CI config validates"})
+	if path == "" {
+		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "readyci_config", Status: "warn", Message: "No Ready CI configuration yet. Ask the agent to set up a check."})
+		return report
 	}
-	if len(loaded.Config.Affected.Rules) > 0 || len(loaded.Config.Affected.Profiles) > 0 {
-		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "affected_rules", Status: "ok", Path: loaded.Path, Message: "affected rules or profiles are configured"})
+	report.configured = preferredSetupCheck(cfg, sortedCheckNames(cfg.Checks)) != ""
+	report.hasProject = strings.TrimSpace(cfg.ProjectID) != ""
+	if err := validateProjectConfigForConfigPath(cfg, path); err != nil {
+		report.Status = "fail"
+		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "readyci_config", Status: "fail", Path: path, Message: err.Error()})
 	} else {
-		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "affected_rules", Status: "warn", Path: loaded.Path, Message: "no affected rules or profiles configured; agents may use fallback check selection"})
+		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "readyci_config", Status: "ok", Path: path, Message: "Ready CI config validates"})
+	}
+	if len(cfg.Affected.Rules) > 0 || len(cfg.Affected.Profiles) > 0 {
+		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "affected_rules", Status: "ok", Path: path, Message: "affected rules or profiles are configured"})
+	} else {
+		report.Checks = append(report.Checks, agentInstructionsDoctorCheck{Name: "affected_rules", Status: "warn", Path: path, Message: "no affected rules or profiles configured; agents may use fallback check selection"})
 	}
 	return report
 }

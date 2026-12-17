@@ -4,11 +4,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const setupPythonVenvPreparation = `__readyci_venv=$(mktemp -d "${TMPDIR:-/tmp}/readyci-venv.XXXXXXXX") && python3 -m venv "$__readyci_venv" && export VIRTUAL_ENV="$__readyci_venv" && export PATH="$VIRTUAL_ENV/bin:$PATH"`
 
-func setupPrepareDetectedCheck(root string, check detectedCheck) detectedCheck {
+func setupPrepareDetectedCheck(root string, check detectedCheck, actionRuntimes ...string) detectedCheck {
 	for _, runtime := range setupCommandRuntimes(root, check.Command) {
 		check.Runtimes = appendUniqueString(check.Runtimes, runtime)
 	}
@@ -21,12 +24,8 @@ func setupPrepareDetectedCheck(root string, check detectedCheck) detectedCheck {
 	for _, step := range check.Steps {
 		tests = append(tests, step.Command)
 	}
-	var requiredRuntimes []string
-	for runtime := range check.RuntimeRequirements {
-		requiredRuntimes = append(requiredRuntimes, runtime)
-	}
 	var declared []setupUnresolvedItem
-	check.RuntimeRequirements, declared = setupDeclaredRuntimeRequirementsForSelection(root, append([]string{check.Command}, check.Prepare...), check.RuntimeRequirements, requiredRuntimes...)
+	check.RuntimeRequirements, declared = setupDeclaredRuntimeRequirementsForSelection(root, append([]string{check.Command}, check.Prepare...), check.RuntimeRequirements, actionRuntimes...)
 	check.Unresolved = setupUnresolvedForCheck(mergeSetupUnresolved(
 		setupPythonDependencyReview(root, tests, check.Prepare, false),
 		declared,
@@ -70,21 +69,21 @@ func setupPythonDependencyReview(root string, tests, preparation []string, depen
 // It never executes repository code.
 func setupCommandRuntimes(root, command string) []string {
 	var runtimes []string
-	commands, _ := setupRuntimeCommands(root, []string{command})
+	commands, _ := new(setupRuntimeInspection).runtimeCommands(root, []string{command})
 	for _, entry := range commands {
 		if !entry.InferRuntimes {
 			continue
 		}
-		for _, runtime := range setupDirectCommandRuntimes(entry.Command) {
+		for _, runtime := range entry.shell.runtimes() {
 			runtimes = appendUniqueString(runtimes, runtime)
 		}
 	}
 	return runtimes
 }
 
-func setupDirectCommandRuntimes(command string) []string {
+func (shell setupShell) runtimes() []string {
 	var runtimes []string
-	for _, call := range setupExpandedShellCommands(command) {
+	for _, call := range shell.calls {
 		args := executableShellCommandFromCommand(call).Args
 		if len(args) == 0 || args[0].Dynamic {
 			continue
@@ -115,7 +114,7 @@ func setupExecutableRuntimes(executable string) []string {
 		return []string{"rust"}
 	case "python", "python3", "pip", "pip3", "pytest", "py.test", "tox", "nox":
 		return []string{"python"}
-	case "ruby", "bundle", "bundler", "rake":
+	case "ruby", "gem", "bundle", "bundler", "rake", "rspec", "rails":
 		return []string{"ruby"}
 	case "java", "javac", "mvn", "mvnw", "gradle", "gradlew":
 		return []string{"java"}
@@ -125,7 +124,7 @@ func setupExecutableRuntimes(executable string) []string {
 }
 
 func setupCommandHasPythonInstall(root, command string) bool {
-	for _, call := range setupExpandedShellCommands(command) {
+	for _, call := range inspectSetupShell(command).calls {
 		executable := executableShellCommandFromCommand(call)
 		if setupUVRunSyncsProject(root, executable) {
 			return true
@@ -205,51 +204,384 @@ func setupMakeWorkingDirectory(directory string, args []shellWord) (string, bool
 	return defaultString(directory, "."), true
 }
 
-// Imported workflow steps use literal bash -c wrappers to preserve their shell
-// semantics. Inspect their literal payloads as source, never execute them.
-func setupExpandedShellCommands(command string) []shellCommand {
-	var expanded []shellCommand
-	var inspect func(string, int)
-	inspect = func(command string, depth int) {
-		if depth >= 8 {
-			return
-		}
-		for _, call := range shellCommandsFromCommand(command) {
-			expanded = append(expanded, call)
-			if payload, ok := setupLiteralBashPayload(call); ok {
-				inspect(payload, depth+1)
-			}
+// pnpm also accepts its recursive option as a dispatch subcommand.
+func setupManagerSubcommand(manager string, args []shellWord) []shellWord {
+	command := setupNodeInvocationArgs(manager, args)
+	if manager == "pnpm" && len(command) > 0 && !command[0].Dynamic {
+		switch command[0].Text {
+		case "recursive", "multi", "m":
+			return setupNodeInvocationArgs(manager, command[1:])
 		}
 	}
-	inspect(command, 0)
-	return expanded
+	return command
 }
 
-func setupLiteralBashPayload(call shellCommand) (string, bool) {
+// Keep argv boundaries across executors. A shell call is
+// handled separately, since its payload needs to be parsed as source.
+func setupExecutorArgs(manager string, args []shellWord) []shellWord {
+	switch manager {
+	case "busybox", "toybox":
+		// The first operand selects the applet, including sh and ash.
+		if len(args) > 0 && !strings.HasPrefix(args[0].Text, "-") {
+			return args
+		}
+	case "timeout":
+		return timeoutCommand(args)
+	case "bundle", "bundler":
+		return setupBundlerCommand(args)
+	case "corepack":
+		if len(args) > 0 && !args[0].Dynamic {
+			name, _, _ := strings.Cut(args[0].Text, "@")
+			switch name {
+			case "yarn", "pnpm", "npm", "npx", "pnpx", "yarnpkg":
+				if name == "yarnpkg" {
+					name = "yarn"
+				}
+				return append([]shellWord{{Text: name}}, args[1:]...)
+			}
+		}
+	case "npx", "bunx":
+		command := setupNodeCommandArgs(manager, args, true)
+		if len(command) > 0 {
+			option, _, _ := strings.Cut(command[0].Text, "=")
+			if option != "-c" && option != "--call" {
+				return command
+			}
+		}
+	case "npm", "pnpm", "yarn", "bun":
+		command := setupManagerSubcommand(manager, args)
+		if len(command) > 0 && !command[0].Dynamic {
+			switch command[0].Text {
+			case "exec", "x", "dlx":
+				return setupNodeCommandArgs(manager, command[1:], true)
+			}
+		}
+	}
+	return nil
+}
+
+// Imported workflow steps use literal bash -c wrappers to preserve their shell
+// semantics. Inspect their literal payloads as source, never execute them.
+// Inspect a command and its literal shell payloads once per script. Runtime,
+// package and scope review share the same calls and environment names.
+type setupShell struct {
+	calls       []shellCommand
+	environment []string
+	incomplete  bool
+}
+
+func inspectSetupShell(command string) setupShell {
+	var shell setupShell
+	var inspect func(string, int, shellScanContext)
+	inspect = func(command string, depth int, ctx shellScanContext) {
+		if depth >= 8 {
+			shell.incomplete = true
+			return
+		}
+		file, err := syntax.NewParser().Parse(strings.NewReader(normalizeShellCommandForParse(command)), "")
+		if err != nil {
+			shell.incomplete = true
+			return
+		}
+		syntax.Walk(file, func(node syntax.Node) bool {
+			switch node := node.(type) {
+			case *syntax.Assign:
+				if node.Name != nil {
+					shell.environment = append(shell.environment, node.Name.Value)
+				}
+			case *syntax.CallExpr:
+				args := shellWordsFromSyntax(node.Args)
+				shell.environment = append(shell.environment, shellPackageExports(shellBuiltinArgs(args))...)
+				for _, word := range args[:len(args)-len(executableShellArgs(args))] {
+					if key, _, assignment := strings.Cut(word.Text, "="); assignment {
+						shell.environment = append(shell.environment, key)
+					}
+				}
+			}
+			return true
+		})
+		for _, call := range scanShellFile(file, &ctx, true) {
+			for {
+				shell.calls = append(shell.calls, call)
+				if payload, child, ok := setupLiteralBashPayload(call); ok {
+					inspect(payload, depth+1, child)
+					break
+				}
+				next, ok := setupForwardedCommand(call)
+				if !ok {
+					break
+				}
+				call = next
+			}
+		}
+	}
+	inspect(command, 0, shellScanContext{})
+	return shell
+}
+
+// Keep the invocation directory with the forwarded argv so runtime and
+// entrypoint inspection resolve delegated scripts from the same package.
+func setupForwardedCommand(call shellCommand) (shellCommand, bool) {
+	invocation := executableShellCommandFromCommand(call)
+	args := invocation.Args
+	if len(args) == 0 || args[0].Dynamic {
+		return call, false
+	}
+	name := filepath.Base(args[0].Text)
+	forwarded := setupExecutorArgs(name, args[1:])
+	if len(forwarded) == 0 {
+		return call, false
+	}
+	call.NodeProduction = setupChildProduction(call, args)
+	call.CDPath = setupChildHasCDPath(call, args)
+	call.Dir, call.DirDynamic = invocation.Dir, invocation.DirDynamic
+	if name == "npm" || name == "npx" {
+		_, ok := setupWorkflowPackageSelection(name, call.Dir, call.DirDynamic, args[1:])
+		call.DirDynamic = !ok
+	}
+	if name == "pnpm" || name == "yarn" || name == "bun" {
+		selection, ok := setupWorkflowPackageSelection(name, call.Dir, call.DirDynamic, args[1:])
+		call.Dir, call.DirDynamic = selection.Directory, !ok
+	}
+	call.Args = forwarded
+	return call, true
+}
+
+// These command strings are only inputs for static inspection. Carry the
+// caller's directory semantics across entry boundaries and literal shells.
+func scopedInspectionCommand(command, dir string, dynamic, physical bool) string {
+	if dynamic {
+		return "cd \"$PWD\" || exit\n" + command
+	}
+	if physical && dir != "" && dir != "." {
+		return "cd -P -- " + shellQuoteArg(dir) + " || exit\n" + command
+	}
+	return commandWithWorkingDirectory(command, dir)
+}
+
+func setupLiteralBashPayload(call shellCommand) (payload string, child shellScanContext, ok bool) {
 	executable := executableShellCommandFromCommand(call)
 	args := executable.Args
-	if len(args) == 0 || args[0].Dynamic || args[0].Text != "bash" || executable.DirDynamic {
-		return "", false
+	word, child, ok := setupShellCommandString(args, call.Redirects)
+	if !ok || word.Dynamic {
+		return "", child, false
 	}
-	for i := 1; i < len(args); i++ {
+	payload = word.Text
+	child.NodeProduction = setupChildProduction(call, args)
+	if setupChildHasCDPath(call, args) {
+		payload = "export CDPATH=.\n" + payload
+	}
+	if manager := filepath.Base(args[0].Text); manager == "npm" || manager == "npx" {
+		_, known := setupWorkflowPackageSelection(manager, executable.Dir, executable.DirDynamic, args[1:])
+		executable.DirDynamic = !known
+	}
+	return scopedInspectionCommand(payload, executable.Dir, executable.DirDynamic, call.Physical), child, true
+}
+
+func setupShellCommandString(args []shellWord, redirects []*syntax.Redirect) (payload shellWord, child shellScanContext, ok bool) {
+	if len(args) == 0 || args[0].Dynamic {
+		return shellWord{}, child, false
+	}
+	// npm exec and npx pass --call to a shell. Arguments after --
+	// belong to the invoked program.
+	manager := filepath.Base(args[0].Text)
+	if manager == "npx" || manager == "npm" && setupPackageExecKeepsWorkingDirectory(manager, args[1:]) {
+		options := args[1:]
+		if manager == "npx" {
+			options = setupNodeInvocationArgs(manager, options)
+		}
+		for i, word := range options {
+			if manager == "npx" && i > 0 {
+				break
+			}
+			option, value, inline := strings.Cut(word.Text, "=")
+			if option == "--" {
+				break
+			}
+			if option != "-c" && option != "--call" {
+				continue
+			}
+			if inline {
+				return shellWord{Text: value, Dynamic: word.Dynamic}, child, true
+			}
+			if i+1 < len(options) {
+				return options[i+1], child, true
+			}
+			return shellWord{Dynamic: true}, child, true
+		}
+	}
+	// eval joins its operands with spaces before parsing the result.
+	if args[0].Text == "eval" {
+		args = args[1:]
+		if len(args) > 0 && !args[0].Dynamic && args[0].Text == "--" {
+			args = args[1:]
+		}
+		var parts []string
+		for _, arg := range args {
+			parts = append(parts, arg.Text)
+			if arg.Dynamic {
+				payload.Dynamic = true
+				break
+			}
+		}
+		payload.Text = strings.Join(parts, " ")
+		return payload, child, true
+	}
+	switch manager {
+	case "bash", "sh", "dash", "ash", "ksh", "zsh", "mksh", "source", ".":
+	default:
+		return shellWord{}, child, false
+	}
+	// -c selects a command string, but Bash keeps parsing options until
+	// the first operand or an explicit end of options.
+	commandString, stdin := false, false
+	noexec, interactive := false, false
+	i := 1
+	for ; i < len(args); i++ {
+		flag := args[i].Text
 		if args[i].Dynamic {
-			return "", false
+			if !commandString {
+				return shellWord{Dynamic: true}, child, true
+			}
+			break
 		}
-		switch args[i].Text {
-		case "-c", "-lc", "-ec":
-			if i+1 < len(args) && !args[i+1].Dynamic {
-				return commandWithWorkingDirectory(args[i+1].Text, executable.Dir), true
-			}
-			return "", false
-		case "-e", "--noprofile", "--norc":
-		case "-eo":
-			if i+1 >= len(args) || args[i+1].Dynamic || args[i+1].Text != "pipefail" {
-				return "", false
-			}
+		if flag == "--" || flag == "-" {
 			i++
-		default:
-			return "", false
+			break
+		}
+		if manager == "bash" && (flag == "--version" || flag == "--help") {
+			return shellWord{}, child, true
+		}
+		if flag == "--noprofile" || flag == "--norc" || flag == "--posix" || flag == "--login" {
+			continue
+		}
+		if len(flag) < 2 || flag[0] != '-' && flag[0] != '+' {
+			break
+		}
+		if strings.Trim(flag[1:], "abcefhiklmnoprstuvxBCEHPT") != "" {
+			return shellWord{Dynamic: true}, child, true
+		}
+		enable := flag[0] == '-'
+		if strings.Contains(flag, "s") {
+			stdin = enable
+		}
+		if strings.Contains(flag, "c") {
+			commandString = enable
+		}
+		option := ""
+		if strings.Contains(flag, "o") {
+			i++
+			if i >= len(args) || args[i].Dynamic {
+				return shellWord{Dynamic: true}, child, true
+			}
+			option = args[i].Text
+		}
+		if strings.Contains(flag, "e") || option == "errexit" {
+			child.Errexit = enable
+		}
+		if strings.Contains(flag, "n") || option == "noexec" {
+			noexec = enable
+		}
+		if strings.Contains(flag, "i") {
+			interactive = enable
+		}
+		if strings.Contains(flag, "P") || option == "physical" {
+			child.PhysicalMode = enable
 		}
 	}
-	return "", false
+	// A non-interactive syntax check has no executable payload.
+	if noexec && !interactive {
+		return shellWord{}, child, true
+	}
+	if commandString {
+		// xargs can supply the -c operand from stdin at execution time.
+		if i >= len(args) {
+			return shellWord{Dynamic: true}, child, true
+		}
+		return args[i], child, true
+	}
+	// A shell with a script operand consumes stdin as data unless -s
+	// selects stdin explicitly. A descriptor path selects its own redirect.
+	fd := "0"
+	if !stdin && i < len(args) && !args[i].Dynamic {
+		path := filepath.Clean(args[i].Text)
+		switch filepath.Dir(path) {
+		case "/dev/fd", "/proc/self/fd":
+			fd, stdin = filepath.Base(path), true
+		default:
+			stdin = path == "/dev/stdin"
+		}
+	}
+	if !commandString && (stdin || i == len(args)) {
+		for j := len(redirects) - 1; j >= 0; j-- {
+			redirect := redirects[j]
+			if redirect.N == nil && fd != "0" || redirect.N != nil && redirect.N.Value != fd {
+				continue
+			}
+			switch redirect.Op {
+			case syntax.Hdoc, syntax.DashHdoc:
+				return setupShellHeredoc(redirect), child, true
+			case syntax.WordHdoc:
+				return shellWordFromSyntax(redirect.Word), child, true
+			case syntax.RdrIn, syntax.DplIn, syntax.RdrInOut:
+				return shellWord{Dynamic: true}, child, true
+			}
+		}
+		// A pipe or inherited stdin may supply arbitrary commands. Do
+		// not infer a verification script from the producer's arguments.
+		return shellWord{Dynamic: true}, child, true
+	}
+	return shellWord{}, child, false
+}
+
+// A quoted delimiter preserves the body verbatim. With an unquoted
+// delimiter only backslash, dollar and backtick lose their escapes before
+// the child shell parses the script. Expansion ends the known prefix.
+func setupShellHeredoc(redirect *syntax.Redirect) shellWord {
+	if redirect.Hdoc == nil {
+		return shellWord{}
+	}
+	delimiter := redirect.Word.Lit()
+	quoted := delimiter == "" || strings.Contains(delimiter, "\\")
+	var body strings.Builder
+	dynamic := false
+	for _, part := range redirect.Hdoc.Parts {
+		literal, ok := part.(*syntax.Lit)
+		if !ok {
+			dynamic = true
+			break
+		}
+		text := literal.Value
+		if !quoted {
+			text = strings.NewReplacer("\\\\", "\\", "\\$", "$", "\\`", "`").Replace(text)
+		}
+		body.WriteString(text)
+	}
+	text := body.String()
+	return shellWord{Text: text, Dynamic: dynamic || strings.Contains(text, dynamicCommandTokenText)}
+}
+
+func setupChildHasCDPath(call shellCommand, args []shellWord) bool {
+	active := call.CDPath
+	for _, word := range call.Args[:len(call.Args)-len(args)] {
+		if value, ok := strings.CutPrefix(word.Text, "CDPATH="); ok {
+			active = word.Dynamic || value != ""
+		}
+	}
+	return active
+}
+
+func setupChildProduction(call shellCommand, args []shellWord) bool {
+	active := call.NodeProduction
+	for _, word := range call.Args[:len(call.Args)-len(args)] {
+		switch word.Text {
+		case "-i", "--ignore-environment", "--unset=NODE_ENV", "-uNODE_ENV", "NODE_ENV":
+			active = false
+		default:
+			if value, ok := strings.CutPrefix(word.Text, "NODE_ENV="); ok {
+				active = !word.Dynamic && value == "production"
+			}
+		}
+	}
+	return active
 }

@@ -64,12 +64,12 @@ func writeSetupConfigForTest(t *testing.T, args ...string) {
 // records it was imported from.
 func TestSetupSavedImportKeepsWorkflowSelectorItems(t *testing.T) {
 	auth := setupSavedImportFixture(t)
-	proposed := setupUnresolvedPreview(t, auth...)
+	proposed := setupUnresolvedPreview(t, append([]string{"--candidate", setupSavedImportCandidate}, auth...)...)
 	if proposed.ConfigStatus != "missing" || proposed.Environment.Status != "review_required" ||
 		len(proposed.Environment.Unresolved) != 1 || proposed.Environment.Unresolved[0].Declared != "lts/*" {
 		t.Fatalf("proposal does not report the lts/* selector: %+v", proposed.Environment)
 	}
-	writeSetupConfigForTest(t, auth...)
+	writeSetupConfigForTest(t, append([]string{"--candidate", setupSavedImportCandidate}, auth...)...)
 
 	saved := setupUnresolvedPreview(t, auth...)
 	if saved.ConfigStatus != "ok" || saved.ProposedConfig != "" || saved.ImportScope != nil || saved.Check != proposed.Check {
@@ -81,7 +81,7 @@ func TestSetupSavedImportKeepsWorkflowSelectorItems(t *testing.T) {
 	if !reflect.DeepEqual(saved.Environment.Unresolved, proposed.Environment.Unresolved) {
 		t.Fatalf("saved unresolved items = %+v, want the proposal's %+v", saved.Environment.Unresolved, proposed.Environment.Unresolved)
 	}
-	if want := "readiness: configuration valid and runner compatible, but the unresolved item listed is unconfirmed until the first run produces test feedback."; !strings.Contains(setupHumanPreviewForTest(t, auth...), want) {
+	if want := "readiness: Configuration valid. Runner compatible. Review unresolved items. Confirm test execution in the run output."; !strings.Contains(setupHumanPreviewForTest(t, auth...), want) {
 		t.Fatalf("human preview of the saved configuration lacks %q", want)
 	}
 }
@@ -121,7 +121,7 @@ func TestSetupSavedImportWithoutItsCandidateReportsTheMissingJob(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := setupSavedImportFixture(t)
-			writeSetupConfigForTest(t, auth...)
+			writeSetupConfigForTest(t, append([]string{"--candidate", setupSavedImportCandidate}, auth...)...)
 			tc.mutate(t)
 			saved := setupUnresolvedPreview(t, auth...)
 			if saved.ConfigStatus != "ok" || saved.Environment.Status != "review_required" || len(saved.Environment.Blockers) != 0 ||
@@ -131,7 +131,7 @@ func TestSetupSavedImportWithoutItsCandidateReportsTheMissingJob(t *testing.T) {
 			want := []setupUnresolvedItem{{
 				Kind: setupUnresolvedUpstreamJobNotFound, Check: "test", Subject: setupSavedImportCandidate,
 				Source: "checks.test.imported_from.candidate",
-				Detail: `checks.test.imported_from names "` + setupSavedImportCandidate + `", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --json --force, or remove imported_from when the check no longer stands for an upstream job.`,
+				Detail: `checks.test.imported_from names "` + setupSavedImportCandidate + `", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --import github-actions --json --force, or remove imported_from when the check no longer stands for an upstream job.`,
 			}}
 			if !reflect.DeepEqual(saved.Environment.Unresolved, want) {
 				t.Fatalf("unresolved = %+v, want %+v", saved.Environment.Unresolved, want)
@@ -147,7 +147,7 @@ func TestSetupSavedImportWithoutItsCandidateReportsTheMissingJob(t *testing.T) {
 // after the configuration is saved, the preview reports the current one.
 func TestSetupSavedImportReportsTheWorkflowsCurrentSelector(t *testing.T) {
 	auth := setupSavedImportFixture(t)
-	writeSetupConfigForTest(t, auth...)
+	writeSetupConfigForTest(t, append([]string{"--candidate", setupSavedImportCandidate}, auth...)...)
 	workflow, err := os.ReadFile(".github/workflows/ci.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +174,7 @@ func TestSetupSavedImportReportsTheWorkflowsCurrentSelector(t *testing.T) {
 // selector back even though imported_from still lists the pin.
 func TestSetupSavedImportCountsItsPinOnlyWhileTheCheckAppliesIt(t *testing.T) {
 	auth := setupSavedImportFixture(t)
-	pinned := append([]string{"--runtime", "node=24"}, auth...)
+	pinned := append([]string{"--candidate", setupSavedImportCandidate, "--runtime", "node=24"}, auth...)
 	if proposed := setupUnresolvedPreview(t, pinned...); proposed.Environment.Status != "ready" || len(proposed.Environment.Unresolved) != 0 {
 		t.Fatalf("pinned proposal still reports the selector: %+v", proposed.Environment)
 	}
@@ -219,7 +219,7 @@ func TestSetupSavedImportCountsItsPinOnlyWhileTheCheckAppliesIt(t *testing.T) {
 // the declaration the check does not apply.
 func TestSetupSavedImportReportsAWorkflowDeclarationTheCheckDoesNotApply(t *testing.T) {
 	auth := setupSavedImportFixture(t)
-	writeSetupConfigForTest(t, auth...)
+	writeSetupConfigForTest(t, append([]string{"--candidate", setupSavedImportCandidate}, auth...)...)
 	workflow, err := os.ReadFile(".github/workflows/ci.yml")
 	if err != nil {
 		t.Fatal(err)
@@ -233,7 +233,7 @@ func TestSetupSavedImportReportsAWorkflowDeclarationTheCheckDoesNotApply(t *test
 		t.Fatalf("saved preview did not report the workflow's new declaration: %+v", saved.Environment)
 	}
 	// Saving again applies the declaration, which resolves the item.
-	writeSetupConfigForTest(t, append([]string{"--force"}, auth...)...)
+	writeSetupConfigForTest(t, append([]string{"--candidate", setupSavedImportCandidate, "--force"}, auth...)...)
 	if again := setupUnresolvedPreview(t, auth...); again.Environment.Status != "ready" || len(again.Environment.Unresolved) != 0 {
 		t.Fatalf("regenerated configuration still reports the declaration: %+v", again.Environment)
 	}
@@ -257,7 +257,7 @@ func TestSetupImportedSelectorNeedsAnExactVersionInTheCheck(t *testing.T) {
 			if err := os.Remove(".readyci.yml"); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
-			args := append(append([]string(nil), tc.args...), auth...)
+			args := append(append([]string{"--candidate", setupSavedImportCandidate}, tc.args...), auth...)
 			proposed := setupUnresolvedPreview(t, args...)
 			writeSetupConfigForTest(t, args...)
 			saved := setupUnresolvedPreview(t, auth...)
@@ -352,5 +352,55 @@ func TestSetupSavedConfigurationKeepsEachShapesUnresolvedItems(t *testing.T) {
 				t.Fatalf("saving changed the review:\nproposed %s %+v\nsaved    %s %+v", proposed.Environment.Status, proposed.Environment.Unresolved, saved.Environment.Status, saved.Environment.Unresolved)
 			}
 		})
+	}
+}
+
+func TestSetupSavedImportSequentialSelectors(t *testing.T) {
+	options, _ := newGuidedSetupReviewFixture(t)
+	writeFileForRepoMapTest(t, ".readyci.yml", `version: 1
+checks:
+  test:
+    imported_from:
+      candidate: github-actions:.github/workflows/ci.yml:test
+      runtime_pins: {node: '22'}
+    runtime_requirements: {node: '22'}
+    command: node --test
+`)
+	for _, version := range []string{"22.13", "lts/*", "${{ vars.NODE_VERSION }}"} {
+		writeFileForRepoMapTest(t, ".github/workflows/ci.yml", `jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: node --test
+      - uses: actions/setup-node@v4
+        with: {node-version: '`+version+`'}
+      - run: node --test
+`)
+		report, err := buildSetupReport(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := report.Environment
+		if e.Status != "review_required" || len(e.Unresolved) != 1 || !strings.Contains(e.Unresolved[0].Detail, "sequential runtime") {
+			t.Errorf("%s: %v %v", version, e.Unresolved, report.configError)
+		}
+	}
+}
+
+func TestSetupSelectedImportShowsConditionalOmission(t *testing.T) {
+	args := setupSavedImportFixture(t)
+	writeFileForRepoMapTest(t, ".github/workflows/ci.yml", `jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node --test
+      - if: runner.os == 'Windows'
+        run: node --test integration
+`)
+	output := setupHumanPreviewForTest(t, append(args, "--candidate", setupSavedImportCandidate)...)
+	if strings.Count(output, "is statically false") != 1 || strings.Contains(output, "import_candidate:") {
+		t.Errorf("unexpected selected import notices: %s", output)
 	}
 }

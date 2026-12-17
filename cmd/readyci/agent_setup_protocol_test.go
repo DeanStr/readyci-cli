@@ -3,67 +3,15 @@ package main
 import (
 	"encoding/json"
 	"os"
-	"reflect"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
-func readyCIAgentSkillSetupSection(t *testing.T) string {
-	t.Helper()
-	skill := readyCIAgentSkill()
-	start, end := strings.Index(skill, "## Set up a repository"), strings.Index(skill, "## Run verification")
-	if start < 0 || end < start {
-		t.Fatalf("skill lost its setup protocol:\n%s", skill)
-	}
-	return skill[start:end]
-}
-
-func setupProtocolJSONFields(types ...reflect.Type) map[string]bool {
-	fields := map[string]bool{}
-	for _, typ := range types {
-		for i := 0; i < typ.NumField(); i++ {
-			if name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ","); name != "" && name != "-" {
-				fields[name] = true
-			}
-		}
-	}
-	return fields
-}
-
-// The skill is executable guidance: every report field it names must exist,
-// and its offline setup commands must run exactly as written.
 func TestAgentSkillSetupProtocolMatchesTheCLI(t *testing.T) {
-	section := readyCIAgentSkillSetupSection(t)
-	for _, want := range []string{
-		"readyci setup --preview --json", "readyci setup --candidate ID --write-config", "--force",
-		"readyci config validate", "readyci check --dry-run --json CHECK", "readyci check --json CHECK",
-		"ubuntu-24.04-ci-docker", "runtime_requirements", "browser", "Prove that tests ran", "readyci runs tests --json RUN_ID", "Never skip or delete tests",
-		"readyci project policy propose --file .readyci.yml", "uncommitted",
-	} {
-		if !strings.Contains(section, want) {
-			t.Fatalf("setup protocol lacks %q:\n%s", want, section)
-		}
-	}
-	if !strings.Contains(readyCIAgentSkill(), "reports configuration required") {
-		t.Fatal("skill description does not trigger on configuration required")
-	}
-	fields := setupProtocolJSONFields(reflect.TypeOf(setupReport{}), reflect.TypeOf(repoImportCandidate{}))
-	for _, name := range []string{"selection_status", "selection_reason", "warnings", "import_scope", "proposed_config", "import_candidates", "id", "command", "unsupported", "automatic_unsupported"} {
-		if !fields[name] || !strings.Contains(section, "`"+name+"`") {
-			t.Fatalf("setup protocol field %q is not a setup report field or is not named", name)
-		}
-	}
-	environmentFields := setupProtocolJSONFields(reflect.TypeOf(setupEnvironmentReport{}))
-	itemFields := setupProtocolJSONFields(reflect.TypeOf(setupUnresolvedItem{}))
-	if !fields["environment"] || !environmentFields["unresolved"] || !strings.Contains(section, "`environment.unresolved`") {
-		t.Fatal("setup protocol does not name the environment's unresolved items")
-	}
-	for _, name := range []string{"kind", "check", "subject", "source"} {
-		if !itemFields[name] || !strings.Contains(section, "`"+name+"`") {
-			t.Fatalf("setup protocol unresolved field %q is not an item field or is not named", name)
-		}
-	}
-
 	chdirCLITestRepo(t, "agent-setup")
 	runGitForCLITest(t, "init", "-q")
 	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
@@ -85,18 +33,8 @@ func TestAgentSkillSetupProtocolMatchesTheCLI(t *testing.T) {
 		return report
 	}
 	report := preview()
-	if report.SelectionStatus != "selected" || !strings.Contains(report.SelectionReason, "not imported") || report.ProposedConfig == "" {
+	if report.SelectionStatus != "selected" || report.SelectionReason != setupLocalScope || len(report.ImportCandidates) != 0 || report.ProposedConfig == "" {
 		t.Fatalf("preview did not expose the language default and its gaps: %+v", report)
-	}
-	variant := ""
-	for _, candidate := range report.ImportCandidates {
-		if candidate.ParentJobID != "" && len(candidate.Unsupported) == 0 {
-			variant = candidate.ID
-			break
-		}
-	}
-	if variant == "" {
-		t.Fatalf("preview listed no importable matrix variant: %+v", report.ImportCandidates)
 	}
 	run := func(command func([]string) error, args ...string) string {
 		t.Helper()
@@ -106,23 +44,22 @@ func TestAgentSkillSetupProtocolMatchesTheCLI(t *testing.T) {
 		}
 		return output
 	}
-	run(setupCommand, "--write-config", "--project", "fixture")
-	if replaced := preview("--force"); len(replaced.ImportCandidates) == 0 {
-		t.Fatal("--force preview did not relist candidates for an existing configuration")
-	}
-	run(setupCommand, "--candidate", variant, "--write-config", "--force", "--project", "fixture")
-	saved, err := os.ReadFile(".readyci.yml")
-	if err != nil || !reflect.DeepEqual(setupImportedCandidates(t, string(saved)), []string{variant}) {
-		t.Fatalf("explicit variant import was not saved: %v\n%s", err, saved)
-	}
+	writeFileForRepoMapTest(t, ".readyci.yml", "project_id: fixture\nchecks:\n  test:\n    command: go test -race ./...\n")
 	if output := run(configCommand, "validate"); !strings.Contains(output, "status: ok") {
 		t.Fatalf("saved configuration did not validate:\n%s", output)
 	}
+	report = preview("--check", "test")
+	if report.ConfigStatus != "ok" || report.Check != "test" || report.Environment == nil || report.ImportScope != nil || len(report.ImportCandidates) != 0 || report.ProposedConfig != "" {
+		t.Fatalf("direct configuration was not respected: %+v", report)
+	}
 	var dryRun struct {
 		Check string `json:"check"`
+		Sync  struct {
+			Omitted []string `json:"omitted_tracked_files"`
+		} `json:"sync"`
 	}
-	if output := run(checkCommand, "--dry-run", "--json", "test"); json.Unmarshal([]byte(output), &dryRun) != nil || dryRun.Check != "test" {
-		t.Fatalf("dry run did not resolve the imported check:\n%s", output)
+	if output := run(checkCommand, "--dry-run", "--json", "test"); json.Unmarshal([]byte(output), &dryRun) != nil || dryRun.Check != "test" || dryRun.Sync.Omitted == nil || !strings.Contains(output, "go test -race ./...") {
+		t.Fatalf("dry run did not resolve the authored check:\n%s", output)
 	}
 }
 
@@ -130,9 +67,11 @@ func TestAgentSkillSetupProtocolMatchesTheCLI(t *testing.T) {
 // contract whether they load a skill, AGENTS.md, Codex instructions, or a shell
 // snippet.
 func TestAgentInstructionTargetsShareTheSetupProtocol(t *testing.T) {
-	body := strings.TrimPrefix(readyCIRepositorySetupSection("HEADING"), "\nHEADING\n")
-	if !strings.Contains(body, "Prove that tests ran") {
-		t.Fatalf("setup protocol body is empty or changed shape:\n%s", body)
+	body := readyCIProtocol
+	for _, want := range []string{"readyci config validate", "readyci setup --preview --json --check CHECK", "environment.unresolved", "sync.omitted_tracked_files", "readyci check --dry-run --json CHECK", "readyci check --json CHECK", "runtime_requirements", "readyci runs tests --json RUN_ID", "readyci runs logs", "readyci agent explain --json", "--intent final-handoff"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("shared instructions omit %q", want)
+		}
 	}
 	for name, template := range map[string]string{
 		"skill":         readyCIAgentSkill(),
@@ -140,11 +79,93 @@ func TestAgentInstructionTargetsShareTheSetupProtocol(t *testing.T) {
 		"codex":         readyCICodexSnippet(),
 		"generic-shell": readyCIGenericShellSnippet(),
 	} {
-		if strings.Count(template, body) != 1 {
+		if strings.Count(strings.ReplaceAll(template, "\n### ", "\n## "), body) != 1 {
 			t.Fatalf("%s target does not carry the setup protocol exactly once", name)
 		}
 		if tokenLeakLike(template) {
 			t.Fatalf("%s target looks like it contains a token value", name)
 		}
+	}
+}
+
+func TestAgentSkillInstalledExamples(t *testing.T) {
+	schema := diagnosticJSONSchema(t, "readyci.schema.json", "")
+	chdirCLITestRepo(t, "installed-examples")
+	runGitForCLITest(t, "init", "-q")
+	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
+	t.Setenv("READYCI_API_TOKEN", "")
+	t.Setenv("READYCI_PROJECT_ID", "")
+	writeFileForRepoMapTest(t, "package-lock.json", "{}\n")
+	run := func(command func([]string) error, args ...string) string {
+		t.Helper()
+		output, err := captureStdoutForCLITest(t, func() error { return command(args) })
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, output)
+		}
+		return output
+	}
+	run(agentSetupCommand)
+	run(agentInstructionsInstallCommand, "--target", "cursor-skill")
+	run(agentInstructionsDoctorCommand, "--json")
+	setup := filepath.Join(filepath.Dir(readyCIAgentSkillPath()), "references", "setup.md")
+	data, err := os.ReadFile(setup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := strings.Split(string(data), "```yaml\n")[1:]
+	if len(examples) != 3 {
+		t.Fatalf("expected Go, npm and Maven examples, got %d", len(examples))
+	}
+	for i, example := range examples {
+		body, _, ok := strings.Cut(example, "```")
+		if !ok {
+			t.Fatal("unterminated example")
+		}
+		// Validate the YAML types before the CLI decodes version numbers into strings.
+		var config map[string]any
+		if err := yaml.Unmarshal([]byte(body), &config); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(config); err != nil {
+			t.Fatalf("setup example %d violates the project schema: %v", i+1, err)
+		}
+		if strings.Contains(body, "runtime_requirements: {") {
+			t.Fatal("use block mappings to avoid formatter-specific brace spacing")
+		}
+		writeFileForRepoMapTest(t, ".readyci.yml", body)
+		run(configCommand, "validate")
+		var plan checkDryRunReport
+		output := run(checkCommand, "--dry-run", "--json", "test")
+		if err := json.Unmarshal([]byte(output), &plan); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && (plan.Command != "go test ./..." || len(plan.PlannedDependencyChecks) != 0) {
+			t.Fatalf("unexpected Go plan: %s", output)
+		}
+		if i == 1 && (plan.Command != "npm test" || plan.RuntimeRequirements["node"] != "24" || plan.NetworkMode != "none" ||
+			!slices.Equal(plan.PlannedDependencyChecks, []string{"dependencies"}) || !slices.Equal(plan.PrepareCommands, []string{"npm ci --offline"})) {
+			t.Fatalf("unexpected npm plan: %s", output)
+		}
+		if i == 2 && (plan.Command != "mvn --batch-mode verify" || plan.RuntimeRequirements["java"] != "21" ||
+			plan.NetworkMode != "allowlist" || !slices.Equal(plan.NetworkAllowlist, []string{"repo.maven.apache.org"}) ||
+			len(plan.PrepareCommands) != 1 || !strings.Contains(plan.PrepareCommands[0], `test -f "$JAVA_HOME/jmods/java.base.jmod"`) ||
+			!strings.Contains(plan.PrepareCommands[0], "sha512sum -c")) {
+			t.Fatalf("unexpected Maven plan: %s", output)
+		}
+	}
+	if err := os.Remove(setup); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := captureStdoutForCLITest(t, func() error { return agentInstructionsDoctorCommand(nil) }); err == nil || !strings.Contains(output, "skill_reference") {
+		t.Fatalf("doctor missed missing reference: %v\n%s", err, output)
+	}
+	t.Setenv("READYCI_API_TOKEN", "agent-credential-placeholder")
+	output := run(agentSetupCommand)
+	if strings.Contains(output, "READYCI_") || strings.Contains(output, os.Getenv("READYCI_API_TOKEN")) || !strings.Contains(output, "verify my changes") {
+		t.Fatalf("unexpected setup guidance: %s", output)
+	}
+	writeFileForRepoMapTest(t, ".readyci.yml", "checks: [\n")
+	if _, err := captureStdoutForCLITest(t, func() error { return agentSetupCommand(nil) }); err == nil {
+		t.Fatal("setup accepted invalid existing configuration")
 	}
 }

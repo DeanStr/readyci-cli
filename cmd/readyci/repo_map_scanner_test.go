@@ -269,8 +269,12 @@ func TestRepoMapCommandScannerCorpus(t *testing.T) {
 			wantMake: []string{"cli:check", "cli:lint"},
 		},
 		{
-			name:     "loop body make is recorded without leaking cd",
-			command:  "for pkg in cli web; do cd \"$pkg\"; make check; done\nmake root-check",
+			name:    "loop can leave the shell in a dynamic directory",
+			command: "for pkg in cli web; do cd \"$pkg\"; make check; done\nmake root-check",
+		},
+		{
+			name:     "loop subshell keeps the parent directory",
+			command:  "for pkg in cli web; do (cd \"$pkg\"; make check); done\nmake root-check",
 			wantMake: []string{"root-check"},
 		},
 		{

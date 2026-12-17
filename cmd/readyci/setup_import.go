@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
-	"io"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -112,12 +110,13 @@ func workflowImportRequirements(workflow repoWorkflowYAML, job repoWorkflowJobYA
 					break
 				}
 			}
-		case "actions/setup-go", "actions/setup-node", "actions/setup-python", "actions/setup-java", "actions/cache", "pnpm/action-setup":
+		case "actions/setup-go", "actions/setup-node", "actions/setup-python", "actions/setup-java", "ruby/setup-ruby", "actions/cache", "pnpm/action-setup":
 			allowed := map[string]map[string]bool{
 				"actions/setup-go":     {"go-version": true, "go-version-file": true, "cache": true, "cache-dependency-path": true, "check-latest": true},
 				"actions/setup-node":   {"node-version": true, "node-version-file": true, "cache": true, "cache-dependency-path": true, "check-latest": true},
 				"actions/setup-python": {"python-version": true, "python-version-file": true, "cache": true, "cache-dependency-path": true, "check-latest": true},
 				"actions/setup-java":   {"java-version": true, "java-version-file": true, "distribution": true, "java-package": true, "architecture": true, "cache": true, "cache-dependency-path": true, "check-latest": true},
+				"ruby/setup-ruby":      {"ruby-version": true},
 				"actions/cache":        {"path": true, "key": true, "restore-keys": true},
 				"pnpm/action-setup":    {"version": true, "run_install": true},
 			}
@@ -139,7 +138,7 @@ func workflowImportRequirements(workflow repoWorkflowYAML, job repoWorkflowJobYA
 				requirements = append(requirements, requirement)
 				unsupported = append(unsupported, problems...)
 			}
-			for _, key := range []string{"go-version", "go-version-file", "node-version", "node-version-file", "python-version", "python-version-file", "java-version", "java-version-file", "version"} {
+			for _, key := range []string{"go-version", "go-version-file", "node-version", "node-version-file", "python-version", "python-version-file", "java-version", "java-version-file", "ruby-version", "version"} {
 				if value, ok := step.With[key]; ok {
 					text := fmt.Sprint(value)
 					if strings.Contains(text, "${{") {
@@ -253,21 +252,8 @@ func setupJupInstallCommand(root string) (string, bool) {
 	if _, ok := readNodePackage(root); !ok {
 		return "", false
 	}
-	pinned := nearestPackageManager(root, root)
-	manager, lockfile, _ := nearestNodeLockfile(root, root, pinned)
-	if manager == "" {
-		manager = defaultString(packageManagerName(pinned), "npm")
-	}
-	switch {
-	case manager == "pnpm" && lockfile != "":
-		return "pnpm install --frozen-lockfile", true
-	case manager == "yarn" && lockfile != "":
-		return nodeYarnFrozenInstall, true
-	case manager == "npm" && lockfile != "":
-		return "npm ci", true
-	default:
-		return manager + " install", true
-	}
+	_, install := rootNodeInstall(root)
+	return install, true
 }
 
 func effectiveWorkflowRunDefaults(workflow repoWorkflowYAML, job repoWorkflowJobYAML, step repoWorkflowStepYAML) repoWorkflowRunDefaultsYAML {
@@ -288,25 +274,6 @@ func setupImportCandidates(cwd, source string, runtimePins ...map[string]string)
 				}
 			}
 		}
-		if candidate.Source == "github-actions" {
-			declaredTests := candidate.TestEntrypoint
-			candidate.TestEntrypoint = false
-			for _, step := range candidate.RunSteps {
-				runsTests, scopeUnknown := setupWorkflowStepRunsTests(cwd, step)
-				candidate.TestEntrypoint = candidate.TestEntrypoint || runsTests
-				if scopeUnknown {
-					candidate.ScopeUnknown = true
-					candidate.AutomaticUnsupported = appendUniqueString(candidate.AutomaticUnsupported, "package-script test scope could not be inspected; review package selectors, directories, and manifests explicitly")
-				}
-			}
-			candidate.DeclaredTests = declaredTests
-			if declaredTests && !candidate.TestEntrypoint {
-				// Static script inspection must not silently prune a declared test
-				// job. Runtime configuration and earlier steps may alter scripts;
-				// choosing another job instead requires explicit scope review.
-				candidate.ScopeUnknown = true
-			}
-		}
 		if candidate.ID != "" && (source == "" || candidate.Source == source) {
 			if candidate.Command != "" {
 				// The same analysis that renders the candidate's configuration
@@ -320,116 +287,22 @@ func setupImportCandidates(cwd, source string, runtimePins ...map[string]string)
 	return out
 }
 
-func selectSetupImport(options setupOptions, candidates []repoImportCandidate, reader *bufio.Reader, output io.Writer, yes bool) (*repoImportCandidate, error) {
-	if len(candidates) == 0 {
-		if options.ImportSource != "" || options.ImportCandidate != "" {
-			return nil, cliConfigError("no matching import candidates found", nil)
-		}
-		return nil, nil
-	}
-	parents := make(map[string]int)
+func selectSetupImport(id string, candidates []repoImportCandidate) (*repoImportCandidate, error) {
 	for _, candidate := range candidates {
-		if candidate.ParentJobID != "" {
-			parents[candidate.ParentJobID]++
-		}
-	}
-	var choices []repoImportCandidate
-	for _, candidate := range candidates {
-		if variants := parents[candidate.ID]; variants > 0 {
-			fmt.Fprintf(output, "Upstream matrix job: %s [%s]; %d concrete variants listed.\n", candidate.Name, candidate.ID, variants)
-		} else {
-			choices = append(choices, candidate)
-			fmt.Fprintf(output, "%d. %s [%s]\n", len(choices), candidate.Name, candidate.ID)
-		}
-		if candidate.ParentJobID != "" {
-			fmt.Fprintf(output, "   Upstream job: %s\n", candidate.ParentJobID)
-		}
-		if matrix := setupImportMatrixDescription(candidate.Matrix); matrix != "" {
-			fmt.Fprintf(output, "   Matrix: %s\n", matrix)
-		}
-		if candidate.Command != "" {
-			fmt.Fprintf(output, "   %s\n", candidate.Command)
-		}
-		for _, requirement := range candidate.Requirements {
-			fmt.Fprintf(output, "   Review: %s\n", requirement)
-		}
-		for _, item := range candidate.Unresolved {
-			fmt.Fprintf(output, "   Unresolved (%s): %s\n", item.Kind, item.Detail)
-		}
-		for _, unsupported := range candidate.Unsupported {
-			fmt.Fprintf(output, "   Requires manual configuration: %s\n", unsupported)
-		}
-		for _, unsupported := range candidate.AutomaticUnsupported {
-			fmt.Fprintf(output, "   Explicit selection required: %s\n", unsupported)
-		}
-	}
-	if options.ImportCandidate != "" {
-		for _, candidate := range candidates {
-			if candidate.ID == options.ImportCandidate {
-				return selectConcreteSetupImport(candidate, candidates, parents, output)
-			}
-		}
-		return nil, cliConfigError("unknown import candidate; use setup --preview --json to list candidate IDs", nil)
-	}
-	if yes {
-		if options.ImportSource != "" {
-			return nil, cliConfigError("--import requires --candidate ID without interactive selection; list candidate IDs with readyci setup --preview --json", nil)
-		}
-		return automaticSetupSelection(candidates).Imported, nil
-	}
-	if reader == nil {
-		return nil, cliConfigError("setup input ended before command selection", io.EOF)
-	}
-	for {
-		fmt.Fprint(output, "Choose an existing command by number or candidate ID, or press Enter for automatic selection: ")
-		answer, err := reader.ReadString('\n')
-		if err != nil {
-			return nil, cliConfigError("setup input ended before command selection", err)
-		}
-		answer = strings.TrimSpace(answer)
-		if answer == "" {
-			selection := automaticSetupSelection(candidates)
-			if selection.Imported != nil {
-				printSetupImportSelection(output, *selection.Imported, candidates)
-			} else if selection.Reason != "" {
-				fmt.Fprintf(output, "\nAutomatic selection uses the detected language default; upstream jobs are not imported: %s\n", selection.Reason)
-			}
-			return selection.Imported, nil
-		}
-		index, err := strconv.Atoi(answer)
-		var candidate *repoImportCandidate
-		if err == nil && index > 0 && index <= len(choices) {
-			candidate = &choices[index-1]
-		} else {
-			for i := range candidates {
-				if candidates[i].ID == answer {
-					candidate = &candidates[i]
-					break
-				}
-			}
-		}
-		if candidate != nil {
-			selected, err := selectConcreteSetupImport(*candidate, candidates, parents, output)
-			if err == nil {
-				return selected, nil
-			}
-			fmt.Fprintln(output, err)
+		if candidate.ID != id {
 			continue
 		}
-		fmt.Fprintln(output, "Enter a candidate number, an exact candidate ID, or press Enter.")
+		if len(candidate.Unsupported) > 0 {
+			return nil, cliConfigError("this candidate requires manual configuration: "+strings.Join(candidate.Unsupported, "; ")+". Write the check in .readyci.yml.", nil)
+		}
+		for _, other := range candidates {
+			if other.ParentJobID == id {
+				return nil, cliConfigError("select one concrete matrix variant with --candidate ID", nil)
+			}
+		}
+		return &candidate, nil
 	}
-}
-
-func selectConcreteSetupImport(candidate repoImportCandidate, candidates []repoImportCandidate, parents map[string]int, output io.Writer) (*repoImportCandidate, error) {
-	selected, err := validateSetupImport(candidate)
-	if err != nil {
-		return nil, err
-	}
-	if parents[candidate.ID] > 0 {
-		return nil, cliConfigError("this candidate represents an upstream matrix job; select one of its concrete variants", nil)
-	}
-	printSetupImportSelection(output, candidate, candidates)
-	return selected, nil
+	return nil, cliConfigError("unknown import candidate. List IDs with readyci setup --preview --import github-actions or --import make", nil)
 }
 
 func setupImportMatrixDescription(matrix map[string]string) string {
@@ -445,46 +318,33 @@ func setupImportMatrixDescription(matrix map[string]string) string {
 	return strings.Join(values, ", ")
 }
 
-func printSetupImportSelection(output io.Writer, selected repoImportCandidate, candidates []repoImportCandidate) {
-	scope := selectedSetupImportScope(selected, candidates)
-	fmt.Fprintf(output, "\nSelected scope: %s\n", selected.ID)
-	if matrix := setupImportMatrixDescription(selected.Matrix); matrix != "" {
-		fmt.Fprintf(output, "   Matrix: %s\n", matrix)
-	}
-	fmt.Fprintln(output, scope.Coverage)
-	for _, omitted := range scope.Omitted {
-		fmt.Fprintf(output, "   Not imported: %s", omitted.ID)
-		if matrix := setupImportMatrixDescription(omitted.Matrix); matrix != "" {
-			fmt.Fprintf(output, " (matrix: %s)", matrix)
-		}
-		fmt.Fprintln(output)
-	}
-}
-
-func validateSetupImport(candidate repoImportCandidate) (*repoImportCandidate, error) {
-	if len(candidate.Unsupported) > 0 {
-		return nil, cliConfigError("this candidate requires manual configuration: "+strings.Join(candidate.Unsupported, "; ")+"; configure it with readyci setup --print --detect=false", nil)
-	}
-	return &candidate, nil
-}
-
 func setupImportedTemplate(options setupOptions, projectID string, candidate repoImportCandidate) string {
 	return setupImportedTemplateForRoot(".", options, projectID, candidate)
 }
 
 func setupImportedTemplateForRoot(root string, options setupOptions, projectID string, candidate repoImportCandidate) string {
+	template, _ := setupImportedProposal(root, options, projectID, candidate)
+	return template
+}
+
+func setupImportedProposal(root string, options setupOptions, projectID string, candidate repoImportCandidate) (string, []setupUnresolvedItem) {
 	check := setupImportedCheck(root, candidate)
 	signals := []string{"Imported command from " + candidate.ID + "; review runtime requirements and the proposed dependency network access."}
 	// Workflow selector items exist only on the candidate; the check's own
 	// items are added (once) when the template is rendered.
 	signals = append(signals, setupUnresolvedNotes(candidate.Unresolved)...)
-	signals = append(signals, candidate.RuntimeNotes...)
-	signals = append(signals, setupUserRuntimePinNotices(candidate.RuntimePins)...)
-	return renderDetectedProjectTemplate(root, projectID, options.Image, options.Profile, []detectedCheck{check}, nil, signals, config.CommandList(nil))
+	// Requirements include runtime notes, user pins and omitted workflow steps.
+	signals = append(signals, candidate.Requirements...)
+	return renderDetectedProjectTemplate(root, projectID, options.Image, options.Profile, []detectedCheck{check}, nil, signals, config.CommandList(nil)), check.Unresolved
 }
 
 func setupImportCheckName(candidate repoImportCandidate) string {
-	return defaultString(candidate.Check, defaultString(sanitizeCheckName(candidate.Name), "test"))
+	name := defaultString(candidate.Check, defaultString(sanitizeCheckName(candidate.Name), "test"))
+	if name == config.DefaultDependencyCheck {
+		// The candidate ID still identifies the original workflow job.
+		return "test-" + name
+	}
+	return name
 }
 
 // setupImportedCheck is the check an import candidate generates. Untranslated
@@ -495,10 +355,10 @@ func setupImportedCheck(root string, candidate repoImportCandidate) detectedChec
 	return setupPrepareDetectedCheck(root, detectedCheck{
 		Name: setupImportCheckName(candidate), Command: candidate.Command, Steps: importedWorkflowSteps(candidate.RunSteps),
 		Prepare: append([]string(nil), candidate.Prepare...),
-		Timeout: defaultString(candidate.Timeout, "20m"), Runtimes: setupImportRuntimes(root, candidate),
+		Timeout: defaultString(candidate.Timeout, "20m"), Runtimes: setupImportManifestRuntimes(root, candidate),
 		RuntimeRequirements: candidate.RuntimeRequirements, RustTargetPaths: setupImportRustTargetPaths(root, candidate),
 		ImportedFrom: &config.CheckImportConfig{Candidate: candidate.ID, RuntimePins: copyStringMap(candidate.RuntimePins)},
-	})
+	}, candidate.Runtimes...)
 }
 
 // setupJavaActionBuild checks that setup-java requests a JDK build the image's

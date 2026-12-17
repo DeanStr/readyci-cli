@@ -83,6 +83,17 @@ func mergeDependencyWarmRequirements(left, right map[string]string) (map[string]
 	return preflightapi.MergeRuntimeRequirements(left, right)
 }
 
+// BindConsumerRuntimes selects the same compatible constraints for capability
+// preview and execution. Only the installer needs its preparation-only SDKs.
+func BindConsumerRuntimes(name string, declared, prepared map[string]string) (map[string]string, error) {
+	for runtime, required := range declared {
+		if !preflightapi.RuntimeRequirementImplies(prepared[runtime], required) {
+			return nil, fmt.Errorf("dependency preparation for check %q does not satisfy runtime %s %s", name, runtime, required)
+		}
+	}
+	return preparedConsumerRuntimes(declared, prepared), nil
+}
+
 // Consumer runtimes inherit the constraints used to prepare their cache. Rust
 // and Cargo execute from one toolchain, so either declaration selects both
 // constraints when preparation supplied them.

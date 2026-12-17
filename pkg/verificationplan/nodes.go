@@ -162,23 +162,14 @@ func NodesForPlans(warmPlans, plans []CheckPlan, bundle BundleIdentity, client C
 				return nil, nil, fmt.Errorf("check %q environment_requirements: %w", plan.Name, err)
 			}
 			if requirements, prepared := warmRuntimeRequirements[plan.Name]; prepared && (item.phase == preflightapi.VerificationNodePhaseVerify || plan.DependencyWarmTargets == nil) {
-				// The same compatible constraints must select the runtime for
-				// preparation and consumption on the bound worker. Otherwise a
-				// broader consumer range can select another installed major and
-				// load native dependencies prepared by an incompatible runtime.
-				for runtime, required := range options.RuntimeRequirements {
-					if !preflightapi.RuntimeRequirementImplies(requirements[runtime], required) {
-						return nil, nil, fmt.Errorf("dependency preparation for check %q does not satisfy runtime %s %s", plan.Name, runtime, required)
-					}
+				options.RuntimeRequirements, err = BindConsumerRuntimes(plan.Name, options.RuntimeRequirements, requirements)
+				if err != nil {
+					return nil, nil, err
 				}
 				// Keep the group's exact normalized representation as well: it
 				// identifies the shared cache namespace even when a consumer used
 				// a differently spelled but equivalent range in configuration.
 				options.CacheRuntimeRequirements = preflightapi.CloneRuntimeRequirements(requirements)
-				// Preparing a dependency may need an SDK that its consumer never
-				// executes. Keep those SDKs in cache identity without forcing an
-				// offline consumer to provision them again.
-				options.RuntimeRequirements = preparedConsumerRuntimes(options.RuntimeRequirements, requirements)
 			}
 			command, err := CommandForRunSpec(options)
 			if err != nil {

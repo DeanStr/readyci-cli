@@ -10,7 +10,7 @@ func TestApprovedNodeAndPackageManagerPreparationIsPolicyAndIntegrityBound(t *te
 	pnpm := PnpmRuntimeCatalog()[0]
 	pin := pnpm.Version + "+sha512." + pnpm.SHA512
 	providers := []string{NodeRuntimeProviderCapability(), PnpmRuntimeProviderCapability()}
-	inventory := RuntimeInventory{"node": {"24.18.0"}, "pnpm": {"11.15.1"}}
+	inventory := RuntimeInventory{"node": {"24.18.0", "22.12.0", "22.13.0"}, "pnpm": {"11.15.1"}}
 	for _, test := range []struct {
 		name         string
 		requirements map[string]string
@@ -22,6 +22,8 @@ func TestApprovedNodeAndPackageManagerPreparationIsPolicyAndIntegrityBound(t *te
 	}{
 		{name: "missing exact Node", requirements: map[string]string{"node": "24.15.0"}, network: "allowlist", hosts: []string{NodeRuntimeDownloadHost}, providers: providers, want: true, artifacts: 1},
 		{name: "full pnpm distribution integrity", requirements: map[string]string{"pnpm": pin}, network: "allowlist", hosts: []string{PnpmRuntimeDownloadHost}, providers: providers, want: true, artifacts: 1},
+		{name: "pnpm11 minimum Node", requirements: map[string]string{"node": "22.13.0", "pnpm": "11.3.0"}, network: "default", providers: providers, want: true, artifacts: 1},
+		{name: "pnpm11 incompatible Node", requirements: map[string]string{"node": "22.12.0", "pnpm": "11.3.0"}, network: "default", providers: providers},
 		{name: "pnpm12 includes native dependency", requirements: map[string]string{"pnpm": "12.11.2"}, network: "default", providers: providers, want: true, artifacts: 2},
 		{name: "both families", requirements: map[string]string{"node": "24.15.0", "pnpm": pin}, network: "allowlist", hosts: []string{NodeRuntimeDownloadHost, PnpmRuntimeDownloadHost}, providers: providers, want: true, artifacts: 2},
 		{name: "installed version stays installed", requirements: map[string]string{"node": "24", "pnpm": "11"}, network: "none", want: true},
@@ -50,7 +52,7 @@ func TestApprovedNodeAndPackageManagerPreparationIsPolicyAndIntegrityBound(t *te
 		t.Fatal("pnpm10 provider ignored its declared Node>=18.12 engine requirement")
 	}
 	// An integrity pin is not satisfied by a coincidentally equal image version.
-	if _, err := ResolveRuntimePreparation(RunSpec{RuntimeRequirements: map[string]string{"pnpm": pin}, NetworkMode: "none"}, RuntimeInventory{"node": {"24.18.0"}, "pnpm": {pnpm.Version}}, providers); err == nil {
+	if _, err := ResolveRuntimePreparation(RunSpec{RuntimeRequirements: map[string]string{"pnpm": pin}, NetworkMode: "none"}, RuntimeInventory{"node": {"24.18.0", "22.12.0", "22.13.0"}, "pnpm": {pnpm.Version}}, providers); err == nil {
 		t.Fatal("version-only inventory bypassed distribution integrity and sealed egress")
 	}
 }
@@ -97,6 +99,18 @@ func TestApprovedRuntimeCatalogsAreImmutableAndProviderMetadataIsExact(t *testin
 	for _, values := range [][]string{{NodeArchiveRuntimeProvider}, {PnpmArchiveRuntimeProvider + ":sha256:" + strings.Repeat("0", 64)}, {NodeRuntimeProviderCapability(), NodeRuntimeProviderCapability()}} {
 		if _, err := NormalizeRuntimeProviders(map[string][]string{"image": values}); err == nil {
 			t.Fatalf("unbound or duplicate provider accepted: %v", values)
+		}
+	}
+}
+
+func TestPnpmArchiveSelectionUsesSelectedNode(t *testing.T) {
+	providers := []string{PnpmRuntimeProviderCapability()}
+	inventory := RuntimeInventory{"node": {"20.19.0", "22.13.0"}, "pnpm": {"11.29.0"}}
+	for _, tc := range []struct{ node, want string }{{"20.19.0", "10.34.9"}, {"22.13.0", "11.3.0"}} {
+		spec := RunSpec{NetworkMode: "default", RuntimeRequirements: map[string]string{"node": tc.node, "pnpm": ">=10 <11.10"}}
+		prepared, err := ResolveRuntimePreparation(spec, inventory, providers)
+		if err != nil || prepared.PnpmArchive == nil || prepared.PnpmArchive.Version != tc.want || prepared.Versions["pnpm"] != tc.want {
+			t.Errorf("node %s: %+v %v", tc.node, prepared, err)
 		}
 	}
 }

@@ -66,13 +66,7 @@ func resolveRustToolchain(spec RunSpec, requirements map[string]string, inventor
 		}
 		return nil
 	}
-	// "installed" for Rust means the image's own toolchain and never a
-	// download. For Cargo it means that the selected toolchain has one, which
-	// every toolchain does.
-	if required["rust"] == "installed" {
-		return installedErr
-	}
-	if _, wantsRust := required["rust"]; !wantsRust && required["cargo"] == "installed" {
+	if !rustArchiveRequested(required) {
 		return installedErr
 	}
 	describe := func() string {
@@ -87,19 +81,36 @@ func resolveRustToolchain(spec RunSpec, requirements map[string]string, inventor
 	if !runtimeProviderPresent(providers, RustRuntimeProviderCapability()) {
 		return fmt.Errorf("%s; selected image has no matching installed toolchain or approved rust archive provider", describe())
 	}
-	if !RuntimePreparationHostAllowed(spec, RustRuntimeDownloadHost) {
-		return fmt.Errorf("%s; approved SDK preparation needs existing network policy to allow %s", describe(), RustRuntimeDownloadHost)
+	chosen := selectRustArchiveVersion(required)
+	if chosen == "" {
+		return fmt.Errorf("%s; no reviewed rust archive in catalog %s satisfies it", describe(), RustRuntimeCatalogDigest())
 	}
+	if !RuntimePreparationHostAllowed(spec, RustRuntimeDownloadHost) {
+		return fmt.Errorf("%s; "+RuntimeDownloadDenial+"%s", describe(), RustRuntimeDownloadHost)
+	}
+	result.RustArchives = RustToolchainArchives(chosen)
+	for name := range required {
+		result.Versions[name] = chosen
+	}
+	return nil
+}
+
+// An installed Cargo follows the requested Rust toolchain. On its own it
+// selects the image default, as does an installed Rust selector.
+func rustArchiveRequested(required map[string]string) bool {
+	rust, cargo := required["rust"], required["cargo"]
+	return rust != "installed" && (rust != "" || cargo != "" && cargo != "installed")
+}
+
+func selectRustArchiveVersion(required map[string]string) string {
 	chosen := ""
 	for _, archive := range rustRuntimeCatalog {
 		if archive.Runtime != RustRuntimeArchiveKinds[0] {
 			continue
 		}
-		satisfies := true
-		for _, requirement := range required {
-			satisfies = satisfies && (requirement == "installed" || RuntimeVersionSatisfies(archive.Version, requirement))
-		}
-		if !satisfies {
+		rust, cargo := required["rust"], required["cargo"]
+		if rust != "" && !RuntimeVersionSatisfies(archive.Version, rust) ||
+			cargo != "" && !RuntimeVersionSatisfies(archive.Version, cargo) {
 			continue
 		}
 		candidate, _ := parseRuntimeVersion(archive.Version)
@@ -108,12 +119,5 @@ func resolveRustToolchain(spec RunSpec, requirements map[string]string, inventor
 			chosen = archive.Version
 		}
 	}
-	if chosen == "" {
-		return fmt.Errorf("%s; no reviewed rust archive in catalog %s satisfies it", describe(), RustRuntimeCatalogDigest())
-	}
-	result.RustArchives = RustToolchainArchives(chosen)
-	for name := range required {
-		result.Versions[name] = chosen
-	}
-	return nil
+	return chosen
 }

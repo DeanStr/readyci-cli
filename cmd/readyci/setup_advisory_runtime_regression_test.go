@@ -49,11 +49,11 @@ func TestSetupUntranslatableRuntimeDeclarationsAreReviewNotes(t *testing.T) {
 		},
 		{
 			name:    "Ruby workflow",
-			files:   map[string]string{"Gemfile": "source 'https://rubygems.org'\n", ".ruby-version": "3.3.0\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: bundle exec rake test\n")},
+			files:   map[string]string{"Gemfile": "source 'https://rubygems.org'\n", ".ruby-version": "jruby-9.4.0.0\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: bundle exec rake test\n")},
 			check:   "test",
 			command: "bash -e -c 'bundle exec rake test'",
 			runtime: "ruby",
-			note:    `.ruby-version \"3.3.0\" is not emitted as a ruby runtime requirement (ruby is not a supported runtime requirement family)`,
+			note:    `.ruby-version \"jruby-9.4.0.0\" is not emitted as a ruby runtime requirement`,
 			// Rake is not a recognized test entrypoint, so the job is selected explicitly.
 			args: []string{"--candidate", "github-actions:.github/workflows/ci.yml:test"},
 		},
@@ -143,7 +143,7 @@ func TestSetupUntranslatableRuntimeDeclarationsAreReviewNotes(t *testing.T) {
 			check:   "test",
 			command: "bash -e -c 'npm test'",
 			runtime: "node",
-			note:    `actions/setup-node node-version \"lts/*\" is not emitted as a node runtime requirement (moving, named or variant selectors are not resolved by setup); the runner image's installed node is used. Review it, or pin it with readyci setup --runtime node=VERSION.`,
+			note:    `actions/setup-node node-version \"lts/*\" is not emitted as a node runtime requirement (moving, named or variant selectors are not resolved by setup); the runner image's installed node is used. Review it, or pin it with readyci setup --candidate ID --runtime node=VERSION.`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,6 +155,9 @@ func TestSetupUntranslatableRuntimeDeclarationsAreReviewNotes(t *testing.T) {
 				if err := os.Chmod("gradlew", 0o755); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.files[".github/workflows/ci.yml"] != "" && len(tc.args) == 0 {
+				tc.args = []string{"--candidate", setupSavedImportCandidate}
 			}
 			printed, err := captureStdoutForCLITest(t, func() error {
 				return setupCommand(append([]string{"--print", "--api-url", "http://127.0.0.1:9"}, tc.args...))
@@ -192,6 +195,7 @@ func TestSetupUntranslatableRuntimeDeclarationsAreReviewNotes(t *testing.T) {
 // environment, but it keeps a compatible runner from being reported ready.
 func TestSetupPreviewReportsRuntimeReviewNotesWithoutBlocking(t *testing.T) {
 	chdirCLITestRepo(t, "advisory-preview")
+	runGitForCLITest(t, "init")
 	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
 	writeFileForRepoMapTest(t, "package.json", setupAdvisoryNodeTest)
 	writeFileForRepoMapTest(t, "package-lock.json", "{}\n")

@@ -137,6 +137,9 @@ func validateRuntimeArchiveCatalog(spec runtimeArchiveProviderSpec, archives []R
 	var previous runtimeVersion
 	previousRank := -1
 	for index, archive := range archives {
+		if archive.DiskSHA256 != "" {
+			return fmt.Errorf("archive %d must not specify a provisioning source", index)
+		}
 		version, err := parseRuntimeVersion(archive.Version)
 		if err != nil || version.count != 3 || archive.Version[0] == 'v' {
 			return fmt.Errorf("archive %d has invalid version %q", index, archive.Version)

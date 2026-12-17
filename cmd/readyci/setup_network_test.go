@@ -127,17 +127,90 @@ func TestGuidedSetupNetworkOverrideRetainsUnresolvedCandidateSelection(t *testin
 	options, runs := newGuidedSetupReviewFixture(t)
 	options.NetworkAllowlist = []string{"example.com"}
 	writeFileForRepoMapTest(t, filepath.Join(".github", "workflows", "tests.yml"), "jobs:\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test -tags=integration ./...\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n")
+	options.ImportCandidate = "github-actions:.github/workflows/tests.yml:unit"
 	report, err := buildSetupReport(options)
-	if err != nil || len(report.ImportCandidates) != 2 || report.ImportScope != nil || !strings.Contains(report.SelectionReason, "upstream jobs not imported or covered") ||
-		!strings.Contains(report.ProposedConfig, `# Not imported: "github-actions:.github/workflows/tests.yml:unit"`) || !strings.Contains(report.ProposedConfig, `# Not imported: "github-actions:.github/workflows/tests.yml:integration"`) {
-		t.Fatalf("network override discarded unresolved scope: %+v %v", report, err)
+	if err != nil || report.ImportScope == nil || !strings.Contains(report.ProposedConfig, `# Not imported: "github-actions:.github/workflows/tests.yml:integration"`) {
+		t.Fatalf("network override discarded omitted scope: %+v %v", report, err)
 	}
 	var output bytes.Buffer
-	if err := guidedSetup(options, strings.NewReader("2\ny\nn\n"), &output, false); err != nil {
+	if err := guidedSetup(options, strings.NewReader("y\nn\n"), &output, false); err != nil {
 		t.Fatal(err)
 	}
 	cfg, _, err := config.LoadProjectConfig(".")
 	if err != nil || len(cfg.Checks) != 1 || len(cfg.Checks["unit"].Steps) != 1 || !reflect.DeepEqual(cfg.Network.Allowlist, options.NetworkAllowlist) || runs.Load() != 0 {
 		t.Fatalf("guided selected scope or reviewed network changed: %+v %v", cfg, err)
+	}
+}
+
+func TestSetupNetworkEnvironmentSource(t *testing.T) {
+	options, _ := newGuidedSetupReviewFixture(t)
+	t.Setenv("READYCI_NETWORK_MODE", "allowlist")
+	t.Setenv("READYCI_NETWORK_ALLOWLIST", "ambient.example.org")
+	for _, existing := range []bool{false, true} {
+		if existing {
+			writeFileForRepoMapTest(t, ".readyci.yml", "version: 1\nchecks:\n  test:\n    command: go test ./...\n")
+		}
+		report, err := buildSetupReport(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := report.Environment
+		if e.NetworkReview.PolicySource != "environment" || !reflect.DeepEqual(e.NetworkAllowlist, []string{"ambient.example.org"}) || len(e.NetworkReview.ExplicitAllowlist) != 0 {
+			t.Errorf("ambient policy: %+v", e.NetworkReview)
+		}
+	}
+}
+
+func TestSetupAffectedNextNetworkPolicy(t *testing.T) {
+	options, _ := newGuidedSetupReviewFixture(t)
+	options.Profile = "strict"
+	options.WriteConfig = true
+	options.CheckName = "affected"
+	t.Setenv("READYCI_NETWORK_MODE", "allowlist")
+	t.Setenv("READYCI_NETWORK_ALLOWLIST", "ambient.example.org")
+	writeFileForRepoMapTest(t, "Makefile", "check-touched:\n\tgo test ./...\n")
+	report, err := buildSetupReport(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := strings.Join(report.Next, " ")
+	if !strings.Contains(next, "readyci affected") || !strings.Contains(next, "--network-mode none --network-allowlist=") {
+		t.Fatal(next)
+	}
+}
+
+func TestSetupNetworkOverrideAfterInvalidTimeout(t *testing.T) {
+	options, _ := newGuidedSetupReviewFixture(t)
+	options.NetworkAllowlist = []string{"example.org"}
+	t.Setenv("READYCI_TIMEOUT", "invalid")
+	report, err := buildSetupReport(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(report.Next, " "), "--network-allowlist example.org") {
+		t.Errorf("lost requested allowlist: %v", report.Next)
+	}
+}
+
+func TestSetupSavedPolicyAfterInvalidTimeout(t *testing.T) {
+	for _, profile := range []string{"strict", "remote-ci"} {
+		t.Run(profile, func(t *testing.T) {
+			options, _ := newGuidedSetupReviewFixture(t)
+			options.Profile = profile
+			options.WriteConfig = true
+			want := "--network-mode none --network-allowlist="
+			if profile != "strict" {
+				options.NetworkAllowlist = []string{"example.org"}
+				want = "--network-mode allowlist --network-allowlist=example.org"
+			}
+			t.Setenv("READYCI_TIMEOUT", "invalid")
+			report, err := buildSetupReport(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.Join(report.Next, " "), want) {
+				t.Errorf("lost requested policy: %v", report.Next)
+			}
+		})
 	}
 }

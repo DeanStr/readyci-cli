@@ -46,7 +46,7 @@ func detectedProjectTemplateWithProfileOptions(cwd, projectID, image string, pro
 	if ok {
 		return template
 	}
-	return remoteCIProjectTemplateWithProfile(projectID, image, profile)
+	return remoteCIProjectTemplate(projectID, image)
 }
 
 func basicInferredProjectTemplate(cwd, projectID, image string) (string, bool) {
@@ -54,6 +54,21 @@ func basicInferredProjectTemplate(cwd, projectID, image string) (string, bool) {
 }
 
 func basicDetectedProjectTemplate(cwd, projectID, image, profile string, includeStandardHelpers bool) (string, bool) {
+	makeMap, err := setupRootMake(cwd)
+	if err != nil {
+		return "", false
+	}
+	proposal, err := renderRootProjectTemplate(cwd, projectID, image, profile, includeStandardHelpers, makeMap)
+	return proposal.template, err == nil && proposal.template != ""
+}
+
+type setupRootProposal struct {
+	template string
+	items    []setupUnresolvedItem
+	pnpmTest string
+}
+
+func renderRootProjectTemplate(cwd, projectID, image, profile string, includeStandardHelpers bool, makeMap repoMakeMap) (setupRootProposal, error) {
 	var checks []detectedCheck
 	var affectedRules []config.AffectedRule
 	var signals []string
@@ -79,7 +94,11 @@ func basicDetectedProjectTemplate(cwd, projectID, image, profile string, include
 		affectedRules = appendDetectedAffectedRule(affectedRules, checkName, "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".cargo/**", "**/*.rs")
 		signals = append(signals, "Cargo.toml -> cargo test --workspace --all-targets")
 	}
-	if script, ok := detectedNodeScript(cwd); ok {
+	script, err := detectedNodeScript(cwd)
+	if err != nil {
+		return setupRootProposal{}, err
+	}
+	if script != "" {
 		command := nodeCheckCommand(cwd, script)
 		checkName := uniqueCheckName("node", used)
 		checks = append(checks, detectedCheck{
@@ -109,7 +128,6 @@ func basicDetectedProjectTemplate(cwd, projectID, image, profile string, include
 		)
 		signals = append(signals, "package.json scripts -> "+command)
 	}
-	makeMap := scanRepoMake(cwd)
 	for _, candidate := range []struct{ target, check, changes string }{
 		{"check", "ci", ""}, {"check-ci", "ci", ""}, {"test", "test", ""}, {"check-touched", "affected", "working"}, {"web-check", "web", ""},
 	} {
@@ -120,6 +138,9 @@ func basicDetectedProjectTemplate(cwd, projectID, image, profile string, include
 			affectedRules = appendDetectedAffectedRule(affectedRules, checkName, "**")
 			signals = append(signals, "Makefile "+candidate.target+" target -> "+command)
 		}
+	}
+	if len(checks) == 0 {
+		return setupRootProposal{}, nil
 	}
 	unmatchedChecks := make(config.CommandList, 0, len(checks))
 	for _, check := range checks {
@@ -154,14 +175,21 @@ func basicDetectedProjectTemplate(cwd, projectID, image, profile string, include
 		)
 		signals = append(signals, "setup helpers -> shell-syntax and ops-config")
 	}
-	if len(checks) == 0 {
-		return "", false
-	}
+	var items []setupUnresolvedItem
 	for i := range checks {
 		checks[i] = setupPrepareDetectedCheck(cwd, checks[i])
+		items = append(items, checks[i].Unresolved...)
 	}
 
-	return renderDetectedProjectTemplate(cwd, projectID, image, profile, checks, affectedRules, signals, unmatchedChecks), true
+	proposal := setupRootProposal{template: renderDetectedProjectTemplate(cwd, projectID, image, profile, checks, affectedRules, signals, unmatchedChecks), items: items}
+	// Never replace a multi-check proposal with one package job.
+	if len(checks) == 1 && checks[0].Name == "node" && script == "test" && strings.HasPrefix(checks[0].Command, "pnpm ") {
+		pkg, _ := readNodePackage(cwd)
+		if pkg.Scripts["lint"] != "" && pkg.Scripts["typecheck"] != "" && pkg.Scripts["vitest"] == "" {
+			proposal.pnpmTest = pkg.Scripts["test"]
+		}
+	}
+	return proposal, nil
 }
 
 func appendDetectedAffectedRule(rules []config.AffectedRule, check string, paths ...string) []config.AffectedRule {

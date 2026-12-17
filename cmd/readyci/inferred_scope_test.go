@@ -24,10 +24,8 @@ func setupInferredScopeRepo(t *testing.T, changed bool) {
 
 func requireInferredScopeWarning(t *testing.T, warnings string) {
 	t.Helper()
-	for _, want := range []string{"upstream jobs not imported or covered", "github-actions:.github/workflows/ci.yml:unit", "github-actions:.github/workflows/ci.yml:integration"} {
-		if !strings.Contains(warnings, want) {
-			t.Fatalf("scope warning lost %q: %s", want, warnings)
-		}
+	if !strings.Contains(warnings, setupLocalScope) {
+		t.Fatalf("missing scope warning: %s", warnings)
 	}
 }
 

@@ -41,6 +41,7 @@ func TestSetupImportPreviewDoesNotWriteOrExecute(t *testing.T) {
 	if err := os.WriteFile("Makefile", []byte("unit:\n\tgo test ./...\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	options.ImportSource = "make"
 	report, err := buildSetupReport(options)
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +52,6 @@ func TestSetupImportPreviewDoesNotWriteOrExecute(t *testing.T) {
 	if _, err := os.Stat(".readyci.yml"); !os.IsNotExist(err) || runs.Load() != 0 {
 		t.Fatal("preview caused a mutation")
 	}
-	options.ImportSource = "make"
 	if err := guidedSetup(options, strings.NewReader(""), io.Discard, true); err == nil {
 		t.Fatal("automation silently selected an imported command")
 	}
@@ -207,7 +207,7 @@ func TestWorkflowImportUsesEffectiveRunDefaults(t *testing.T) {
 }
 
 func TestWorkflowImportExcludesDirectoryWrappedOperationalCommands(t *testing.T) {
-	for _, command := range []string{"npm publish", "cargo publish", "docker push image", "terraform apply", "gh release create v1", "export VERSION=1\nnpm publish", "npm test"} {
+	for _, command := range []string{"bash -c 'npm publish'", "sh -c 'gh release upload v1 dist'", "npm publish", "cargo publish", "docker push image", "terraform apply", "gh release create v1", "export VERSION=1\nnpm publish", "npm test"} {
 		t.Run(command, func(t *testing.T) {
 			repo := t.TempDir()
 			workflow := "jobs:\n  test:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: web\n    steps:\n      - run: |\n          " + strings.ReplaceAll(command, "\n", "\n          ") + "\n"
@@ -245,7 +245,7 @@ func TestWorkflowImportBlocksPNPMActionDependencyInstallation(t *testing.T) {
 			if len(candidates) != 1 {
 				t.Fatalf("candidates=%+v", candidates)
 			}
-			_, err := validateSetupImport(candidates[0])
+			_, err := selectSetupImport(candidates[0].ID, candidates)
 			if (err != nil) != tc.unsupported || tc.unsupported && !strings.Contains(err.Error(), "run_install") {
 				t.Fatalf("dependency installation was not disclosed: candidates=%+v err=%v", candidates, err)
 			}
@@ -266,7 +266,7 @@ func TestWorkflowImportSkipsCoverageUploads(t *testing.T) {
 		t.Fatalf("candidates=%+v", candidates)
 	}
 	candidate := candidates[0]
-	if _, err := validateSetupImport(candidate); err != nil || len(candidate.AutomaticUnsupported) != 0 {
+	if _, err := selectSetupImport(candidate.ID, []repoImportCandidate{candidate}); err != nil || len(candidate.AutomaticUnsupported) != 0 {
 		t.Fatalf("coverage uploads blocked the import: candidate=%+v err=%v", candidate, err)
 	}
 	if len(candidate.RunSteps) != 1 || candidate.RunSteps[0].Command != "go test ./..." {
@@ -302,7 +302,7 @@ func TestWorkflowImportTranslatesCorepackEnable(t *testing.T) {
 			if len(candidate.RunSteps) != tc.steps {
 				t.Fatalf("run steps=%+v, want %d", candidate.RunSteps, tc.steps)
 			}
-			_, err := validateSetupImport(candidate)
+			_, err := selectSetupImport(candidate.ID, []repoImportCandidate{candidate})
 			if tc.unsupported != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.unsupported) {
 					t.Fatalf("combined corepack enable was not disclosed: %v", err)
@@ -354,7 +354,7 @@ func TestWorkflowImportTranslatesSetupJup(t *testing.T) {
 			if got := strings.Join(candidate.Prepare, "\n"); got != tc.prepare {
 				t.Fatalf("prepare=%q want %q", got, tc.prepare)
 			}
-			_, err := validateSetupImport(candidate)
+			_, err := selectSetupImport(candidate.ID, []repoImportCandidate{candidate})
 			if tc.unsupported != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.unsupported) {
 					t.Fatalf("untranslated setup-jup use was not disclosed: candidate=%+v err=%v", candidate, err)
@@ -372,5 +372,365 @@ func TestWorkflowImportTranslatesSetupJup(t *testing.T) {
 				t.Fatalf("install: false still prepares dependencies:\n%s", template)
 			}
 		})
+	}
+}
+
+func TestSetupRubyPublishIsNotVerification(t *testing.T) {
+	for _, extra := range []string{
+		"",
+		`eval "npm run build && npm publish"`,
+		`npm exec -c 'npm run build && npm publish'`,
+		`npm exec -- bash -c 'cd dist && npm publish'`,
+		`dash -c 'cd dist && npm publish'`,
+		`zsh -lc 'gem push pkg/example.gem'`,
+		`npm x -- sh -c 'gem push pkg/example.gem'`,
+		`npx --package example -- bash -c 'npm publish'`,
+		`pnpm exec bash -c 'cd dist && npm publish'`,
+		`trap 'cd dist && npm publish; echo done' EXIT`,
+		`trap -- 'gem push pkg/example.gem' EXIT`,
+		"npm --tag next publish",
+		"pnpm -r publish",
+		"corepack yarn npm publish",
+		"yarn workspace lib npm publish --access public",
+		"yarn workspaces foreach -A npm publish",
+		"corepack pnpm -r publish",
+		"pnpm recursive publish",
+		"pnpm multi publish",
+		"pnpm m --filter web publish",
+		"npm --workspace packages/app publish",
+		"yarn --cwd lib publish",
+		`npm x --call='npm publish'`,
+		`npx --call 'gem push pkg/example.gem'`,
+		`eval -- 'bundle exec' 'rake release'`,
+		"gem -C pkg push ./*.gem",
+		"gem exec rake release",
+		"gem -C pkg ex -- rake release",
+		"gem exe --conservative rake release",
+		"gem -C pkg pu example.gem",
+		"gem -C pkg yank example -v 1.0",
+		"gem pu pkg/example.gem",
+		"gem ya example -v 1.0",
+		"npm pub",
+		"npm --workspace web pu",
+		"npm unp example",
+		"gem push pkg/example.gem",
+		"exec gem push pkg/example.gem",
+		"sudo -n gem push pkg/example.gem",
+		"sudo -u deploy bundle exec rake release",
+		"/usr/bin/env gem push pkg/example.gem",
+		"/bin/env CI=true bundle exec rake release",
+		"timeout 60s gem push pkg/example.gem",
+		"timeout --foreground -k 10s --signal TERM 1m bundle exec rake release",
+		"bundle exec timeout --kill-after=5s 60s gem push pkg/example.gem",
+		"exec -a ruby bundle exec rake release",
+		"ruby -S gem push pkg/example.gem",
+		"ruby bin/rake release",
+		"bundle exec ruby -Ilib ./bin/rake release",
+		"ruby -- bin/gem push pkg/example.gem",
+		"ruby -w -S gem push pkg/example.gem",
+		"ruby -I lib -r rubygems -S gem push pkg/example.gem",
+		"ruby -S -w rake release",
+		`bash -c "gem push $artifact"`,
+		`bundle exec sh -ec "gem push $artifact"`,
+		"bash -c 'gem push pkg/example.gem'",
+		"bash --login -c 'bundle exec rake release'",
+		"bash -eu -c 'gem push pkg/example.gem'",
+		"bash -euo pipefail -c 'gem push pkg/example.gem'",
+		"bash -euc 'gem push pkg/example.gem'",
+		"bash -c -e 'gem push pkg/example.gem'",
+		"bash -c -euo pipefail -- 'gem push pkg/example.gem'",
+		"/bin/sh -c 'gem push pkg/example.gem'",
+		"bundle exec bash -c 'gem push pkg/example.gem'",
+		"bundle exec env sh -c 'bundle exec rake release'",
+		"bundle exec ruby -S rake release",
+		"bundle exec rake release",
+		"bundle e rake release",
+		"ls pkg/*.gem | xargs -n 1 gem push",
+		"result=$(gem push pkg/example.gem)",
+		"echo \"$(bundle exec rake release)\"",
+		"output=`gem push pkg/example.gem`",
+		`find pkg -name '*.gem' -exec gem push {} \;`,
+		`find pkg -exec echo {} \; -execdir bundle exec gem push {} +`,
+		"find pkg -print0 | xargs -0n 1 gem push",
+		"find pkg -print0 | xargs -0 -P2 -I{} bundle exec gem push {}",
+		"xargs --max-args=1 -- sh -c 'rake release'",
+		"bundle ex rake release",
+		"bundler exe gem push pkg/example.gem",
+		"bundle exec --gemfile=Gemfile.ci rake release",
+		"bundle exec --gemfile Gemfile.ci -- rake release",
+		"bundle exec --keep-file-descriptors gem push pkg/example.gem",
+		"bundle _2.6.9_ exec rake release",
+		"bundler _2.6.9_ exec gem push pkg/example.gem",
+		"bundle exec rake release:source_control_push",
+		`bundle exec rake "release[$REMOTE]"`,
+		"gem yank example -v 1.0",
+	} {
+		root := t.TempDir()
+		workflow := `jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ruby/setup-ruby@v1
+        with: {ruby-version: '3.4.6'}
+      - run: bundle exec rspec
+`
+		if extra != "" {
+			workflow += "      - run: " + extra + "\n"
+		}
+		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ci.yml"), workflow)
+		candidates := setupImportCandidates(root, "github-actions")
+		if extra != "" && len(candidates) == 1 && candidates[0].ScopeUnknown {
+			if _, err := selectSetupImport(candidates[0].ID, candidates); err == nil {
+				t.Errorf("allowed unsafe import %q", extra)
+			}
+			continue
+		}
+		if (len(candidates) == 1) != (extra == "") {
+			t.Errorf("extra %q: %d candidates", extra, len(candidates))
+		}
+	}
+}
+
+func TestSetupDynamicShellInventory(t *testing.T) {
+	for _, cmd := range []string{`npm exec --call "$COMMAND"`, `eval "pytest $TEST_ARGS"`, `bash -c "pytest $TEST_ARGS"`, `bash --rcfile config -c 'pytest'`, `bash "$options" -c 'pytest'`} {
+		root := t.TempDir()
+		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ci.yml"), `jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: `+cmd+"\n")
+		candidates := setupImportCandidates(root, "github-actions")
+		if len(candidates) != 1 || !strings.Contains(strings.Join(candidates[0].Unsupported, " "), "manual translation") {
+			t.Errorf("%s: %v", cmd, candidates)
+		}
+	}
+}
+
+func TestSetupRequiresManualTranslationOfShellInput(t *testing.T) {
+	for _, cmd := range []string{
+		"bash", "sh -s", "bash /dev/stdin", "source /dev/stdin", ". /dev/stdin", "bash /dev/fd/0",
+		"cat", "bash read.sh", "cat >publish.sh", "cat >>publish.sh", "tee publish.sh",
+		"python -", "xargs -L 1 env", "xargs -L 1 npm", "xargs -L 1 printf '%s'",
+		"bash 3<<'SCRIPT' /dev/fd/3", "bash /proc/self/fd/8 8<<'SCRIPT'",
+	} {
+		if !strings.Contains(cmd, "<<") {
+			cmd += " <<'SCRIPT'"
+		}
+		requireManualWorkflowCommand(t, cmd+"\n          npm publish\n          SCRIPT")
+	}
+}
+
+func TestSetupRequiresManualTranslationOfOpaquePipelines(t *testing.T) {
+	for _, cmd := range []string{
+		"bash", "sh -s", "tee release.sh", "cat >release.sh", "cat | tee release.sh",
+		"install -m 755 /dev/stdin release.sh", "cp /dev/fd/0 release.sh", "dd of=release.sh",
+		"timeout 10 tee run.sh", "sudo -n tee run.sh", "sudo -u build timeout 10 tee run.sh",
+		"docker exec -i build sh", "podman run -i image bash", "python3 read.py", "bash read.sh",
+	} {
+		requireManualWorkflowCommand(t, "echo 'npm publish' | "+cmd)
+	}
+}
+
+func requireManualWorkflowCommand(t *testing.T, command string) {
+	t.Helper()
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ci.yml"), `jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test
+      - run: |
+          `+command+"\n")
+	candidates := setupImportCandidates(root, "github-actions")
+	if len(candidates) != 1 || !candidates[0].ScopeUnknown || !strings.Contains(strings.Join(candidates[0].Unsupported, " "), "manual translation") {
+		t.Fatalf("%s: %v", command, candidates)
+	}
+	if _, err := selectSetupImport(candidates[0].ID, candidates); err == nil {
+		t.Errorf("allowed unsafe import %q", command)
+	}
+}
+
+func TestSetupDynamicPrefixAndRunnerOptions(t *testing.T) {
+	for command, manual := range map[string]bool{
+		`gem exec rake test`:                               false,
+		`gem exec -g custom -- "$TASK"`:                    true,
+		`bash --version`:                                   false,
+		`bash --help`:                                      false,
+		`bash --version -c 'npm publish'`:                  false,
+		`bash --unknown-shell-option`:                      true,
+		`bash -n scripts/ci.sh`:                            false,
+		`sh -n scripts/ci.sh`:                              false,
+		`bash -enc 'npm publish'`:                          false,
+		`bash -o noexec -c 'npm publish'`:                  false,
+		`bash -n +n -c "$SCRIPT"`:                          true,
+		`echo npm publish | xargs -L1 pnpm exec`:           true,
+		`echo npm publish | xargs -L1 npm exec`:            true,
+		`echo npm publish | xargs -L1 npx --no-install`:    true,
+		`echo docs | xargs -L1 pnpm exec prettier --check`: true,
+		`cmd="cd dist && npm publish"; npx concurrently "$cmd" "npm run docs"`: true,
+		`cmd="cd dist && npm publish"; custom-runner --cmd="${cmd}"`:           true,
+		`cmd="cd dist && npm publish"; echo "$cmd"`:                            false,
+		`cmd="cd dist && npm publish"; custom-runner "$CONFIG"`:                false,
+		`echo "cd dist && npm publish" | busybox sh`:                           true,
+		`echo "cd dist && npm publish" | timeout 30 busybox ash`:               true,
+		`echo "cd dist && npm publish" | busybox cat`:                          true,
+		`cat images.txt | xargs -P"$JOBS" -n1 docker push`:                     true,
+		`env -iS 'CI=true npm publish'`:                                        true,
+		`env -ivS'CI=true npm publish'`:                                        true,
+		`env -uSETTING npm test`:                                               false,
+		`env -S 'CI=true npm publish'`:                                         true,
+		`env --split-string="CI=true npm publish"`:                             true,
+		`env --unset="$SETTING" npm publish`:                                   true,
+		`env "$WRAPPER" npm publish`:                                           true,
+		`command ${FLAGS:-} npm publish`:                                       true,
+		`gh release create${DRAFT:+ --draft} "$VERSION"`:                       true,
+		`gh release "$ACTION" "$VERSION"`:                                      true,
+		`gh release view "$VERSION"`:                                           false,
+		`docker "$OP" image`:                                                   true,
+		`cargo test "$TARGET"`:                                                 false,
+		`command -v "$RUNNER"`:                                                 false,
+		`flock build.lock -c 'npm pack && npm publish; echo done'`:             true,
+		`flock build.lock -c "cd $DIST && npm publish"`:                        true,
+		"bash -c 'python3 -' <<'SCRIPT'\n          import os\n          os.system('cd dist && npm publish')\n          SCRIPT": true,
+		`bash -c 'python3 -' <<< "import os; os.system('npm publish')"`:                                                        true,
+		"cat <<'SCRIPT' | python3 -\n          import os\n          os.system('npm publish')\n          SCRIPT":                true,
+		"docker run --rm -i node:24 sh <<'SCRIPT'\n          npm publish\n          SCRIPT":                                    true,
+		"podman run --rm -i node:24 sh <<'SCRIPT'\n          npm test\n          SCRIPT":                                       true,
+		`flock build.lock --command "$TASK"`:                                                                                   true,
+		`wrapper "cd $DIST && npm publish"`:                                                                                    true,
+		"{ cat; } >run.sh <<SCRIPT\n          npm publish\n          SCRIPT\n          bash run.sh":                            true,
+		"(cat >run.sh) <<< 'npm publish'":                                                                                      true,
+		"(cat >run.sh) <<< 'npm test'":                                                                                         true,
+		`flock build.lock -c '(gem push)>log'`:                                                                                 true,
+		`flock build.lock -c 'npm publish-check; echo done'`:                                                                   true,
+		`bundle exec rake "$TASK"`:                                                                                             true,
+		`rake test "$TASK"`:                                                                                                    true,
+		`rake TEST="$PATTERN" test`:                                                                                            false,
+		`rake test TEST="$PATTERN"`:                                                                                            false,
+		`npm "$TASK"`:                                                                                                          true,
+		`pnpm -r "$TASK"`:                                                                                                      true,
+		`npm test -- "$PATTERN"`:                                                                                               false,
+		`(exec >run.sh; echo "cd dist && npm publish"); bash run.sh`:                                                           true,
+		`exec >/dev/null; echo done`:                                                                                           false,
+		`echo -e '#!/bin/bash\ncd dist && npm publish' >release.sh; bash release.sh`:                                           true,
+		`echo -ne 'npm\x20publish' >release.sh`:                                                                                true,
+		`echo 'cd dist && npm publish' >&run.sh; bash run.sh`:                                                                  true,
+		`echo "Building $VERSION" > /dev/stderr`:                                                                               false,
+		`echo "Building $VERSION" > /dev/stdout`:                                                                               false,
+		`echo "Building $VERSION" > /dev/fd/2`:                                                                                 false,
+		`echo 'cd dist && npm publish' >&2`:                                                                                    false,
+		`echo 'cd dist && npm publish' >&/dev/null`:                                                                            false,
+		`echo -n 'npm publish' >release.sh`:                                                                                    true,
+		`echo -n 'npm test' >test.sh`:                                                                                          true,
+		`{ echo npm publish; } >release.sh`:                                                                                    true,
+		`(printf 'npm publish') >release.sh`:                                                                                   true,
+		`{ echo npm publish; } | tee release.sh`:                                                                               true,
+		`{ echo npm publish; }`:                                                                                                false,
+		`echo npm publish | xargs -I{} bash -c '{}'`:                                                                           true,
+		`echo npm publish | xargs -I CMD sh -c 'CMD'`:                                                                          true,
+		`echo npm | xargs --replace=CMD env CMD publish`:                                                                       true,
+		`echo foo | xargs -I{} printf '%s' '{}'`:                                                                               true,
+		`echo "cd $dir && npm publish" >publish.sh`:                                                                            true,
+		`printf '%s' "cd $dir && npm publish" >publish.sh`:                                                                     true,
+		`printf '%s\n' 'cd dist && npm publish' | xargs -d '\n' -n1 bash -c`:                                                   true,
+		`echo "$PWD" | tee /dev/null`:                                                                                          true,
+		`echo "$PWD" | tee -a`:                                                                                                 true,
+		`echo "$PWD" | tee --append -- /dev/null`:                                                                              true,
+		`echo "$PWD" | tee -a /dev/null run.sh`:                                                                                true,
+		`echo "$PWD" | tee -- -a`:                                                                                              true,
+		`echo "$PWD" | tee "$log"`:                                                                                             true,
+		`echo "$PWD" >/dev/null`:                                                                                               false,
+		`printf '%s' "$PWD" >"/dev/null"`:                                                                                      false,
+		`printf 'cd dist && npm publish\n' >release.sh`:                                                                        true,
+		`printf '%s %s\n' npm publish >release.sh`:                                                                             true,
+		`printf 'npm test\n' >test.sh`:                                                                                         true,
+		`npm --cache="$HOME/.npm" ci`:                                                                                          false,
+		`npm --cache="$HOME/.npm" "$TASK"`:                                                                                     true,
+		`echo npm publish | (cd dist && cat >run.sh)`:                                                                          true,
+		`echo npm publish | { cd dist && cat >run.sh; }`:                                                                       true,
+		`printf '%s\n' 'cd dist && npm publish' | parallel -j1`:                                                                true,
+		`printf 'ship: ; npm publish' | make -f -`:                                                                             true,
+		`printf 'ship: ; npm publish' | gmake --file=-`:                                                                        true,
+		`printf 'ship: ; npm publish' | make -sf-`:                                                                             true,
+		`printf 'cd dist && npm publish\n' | bash -c 'cat >commands.sh'; bash commands.sh`:                                     true,
+		`echo npm publish | sh -c 'tee run.sh'`:                                                                                true,
+		`echo npm publish | bash -c 'cat'`:                                                                                     true,
+		`echo npm publish | (cat)`:                                                                                             true,
+		`OP=push; gem "$OP" pkg/*.gem`:                                                                                         true,
+		`bundle exec gem "$OP" pkg/*.gem`:                                                                                      true,
+		`gem install bundler -v "$VERSION"`:                                                                                    false,
+		`bundle exec "$TASK" release`:                                                                                          true,
+		`npx cross-env NODE_ENV=production npm publish`:                                                                        true,
+		`npx cross-env NODE_ENV=production gem push pkg/example.gem`:                                                           true,
+		`trap "$ON_EXIT" EXIT`:                                                                                                 true,
+		`npm --unrecognized-option next publish`:                                                                               true,
+		`$PREFIX npm publish`:                                                                                                  true,
+		`npx playwright test -c "$CONFIG"`:                                                                                     false,
+		`npx --package playwright playwright test --call "$CONFIG"`:                                                            false,
+		`npx --package playwright -c "$CONFIG"`:                                                                                true,
+	} {
+		root := t.TempDir()
+		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ci.yml"), `jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test
+      - run: |
+          `+command+`
+        env:
+          CONFIG: runner.config.js
+`)
+		candidates := setupImportCandidates(root, "github-actions")
+		if len(candidates) != 1 || candidates[0].ScopeUnknown != manual || strings.Contains(strings.Join(candidates[0].Unsupported, " "), "manual translation") != manual {
+			t.Errorf("%s: %v", command, candidates)
+		}
+	}
+}
+
+func TestSetupPublishScriptName(t *testing.T) {
+	for _, command := range []string{"echo pnpm publish is disabled", "printf -- npm publish", "pnpm publish:test", "yarn publish-check", "bun publishTests"} {
+		root := t.TempDir()
+		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ci.yml"), "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "+command+"\n      - run: node --test\n")
+		if candidates := setupImportCandidates(root, "github-actions"); len(candidates) != 1 || len(candidates[0].Unsupported) != 0 {
+			t.Errorf("%s: %v", command, candidates)
+		}
+	}
+}
+
+func TestSetupRemoteShellHeredoc(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ci.yml"), `jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test
+      - run: |
+          ssh staging bash -s <<'SCRIPT'
+          npm publish
+          SCRIPT
+`)
+	if candidates := setupImportCandidates(root, "github-actions"); len(candidates) != 1 || !candidates[0].ScopeUnknown || !strings.Contains(strings.Join(candidates[0].Unsupported, " "), "manual translation") {
+		t.Errorf("%v", candidates)
+	}
+}
+
+func TestSetupUnsupportedInventory(t *testing.T) {
+	options, _ := newGuidedSetupReviewFixture(t)
+	options.ImportSource = "github-actions"
+	writeFileForRepoMapTest(t, ".github/workflows/test.yml", `jobs:
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis
+    steps:
+      - run: go test ./...
+`)
+	report, err := buildSetupReport(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.ImportCandidates) != 1 || report.SelectionStatus != "configuration_required" || !strings.Contains(report.SelectionReason, ".readyci.yml") || strings.Contains(strings.Join(setupNextCommands(report, options), " "), "--candidate") {
+		t.Fatalf("%s %s, candidates: %v", report.SelectionStatus, report.SelectionReason, report.ImportCandidates)
 	}
 }

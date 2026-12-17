@@ -20,30 +20,19 @@ import (
 // integrity pins, conflicts and uninspectable scopes, becomes an unresolved
 // item and leaves the runner image's installed toolchain in use.
 func setupDeclaredRuntimeRequirementsForSelection(root string, commands []string, selected map[string]string, additionalRuntimes ...string) (map[string]string, []setupUnresolvedItem) {
-	active := map[string]bool{}
-	for runtime := range selected {
-		active[runtime] = true
-	}
-	for _, runtime := range additionalRuntimes {
-		active[runtime] = true
-	}
-	for _, command := range commands {
-		for _, runtime := range setupCommandRuntimes(root, command) {
-			active[runtime] = true
-		}
-	}
-	if active["npm"] || active["pnpm"] || active["yarn"] {
-		active["node"] = true
-	}
-	if active["cargo"] {
-		active["rust"] = true
-	}
+	var inspection setupRuntimeInspection
+	return inspection.declared(root, commands, selected, additionalRuntimes...)
+}
+
+func (inspection *setupRuntimeInspection) declared(root string, commands []string, selected map[string]string, additionalRuntimes ...string) (map[string]string, []setupUnresolvedItem) {
+	warnings := inspection.inspect(root, commands, selected, additionalRuntimes...)
+	active := inspection.active
 	var activeRuntimes []string
 	for runtime := range active {
 		activeRuntimes = append(activeRuntimes, runtime)
 	}
 	sort.Strings(activeRuntimes)
-	declarations, warnings := setupRuntimeRequirementsForSelection(root, commands, selected, activeRuntimes...)
+
 	var items []setupUnresolvedItem
 	for _, warning := range warnings {
 		items = append(items, setupInspectionReview(warning))
@@ -53,7 +42,7 @@ func setupDeclaredRuntimeRequirementsForSelection(root string, commands []string
 		result = map[string]string{}
 	}
 	declaredUnsupported := map[string]bool{}
-	for _, declaration := range declarations {
+	for _, declaration := range inspection.declarations {
 		name, value := declaration.Runtime, strings.TrimSpace(declaration.Value)
 		if name == "package_manager" {
 			if !active["node"] {
@@ -82,7 +71,12 @@ func setupDeclaredRuntimeRequirementsForSelection(root string, commands []string
 				result = merged
 				continue
 			}
-			reason = "it conflicts with the " + name + " requirement " + strconv.Quote(result[name]) + " from the selection or another declaration"
+			items = append(items, setupUnresolvedItem{
+				Kind: setupUnresolvedRuntimeDeclarationNotApplied, Subject: name, Source: declaration.Source, Declared: declared,
+				conflictsWith: result[name],
+				Detail:        declaration.Source + " " + setupNoteValue(declared) + " is not emitted as a " + name + " runtime requirement (it conflicts with the selected " + name + " requirement " + strconv.Quote(result[name]) + "). Review runtime_requirements." + name + " before running.",
+			})
+			continue
 		}
 		items = append(items, setupDeclarationReview(setupUnresolvedRuntimeDeclarationNotApplied, name, declaration.Source, declared, reason, "set runtime_requirements."+name+" explicitly"))
 	}
@@ -110,8 +104,10 @@ func setupDeclaredRuntimeRequirementsForSelection(root string, commands []string
 func setupDeclarationNormalizer(source string) func(string, string) (string, error) {
 	return func(runtime, value string) (string, error) {
 		switch {
-		case runtime == "node" && strings.Contains(source, "engines.node"):
+		case runtime == "node" && strings.HasSuffix(source, "(engines.node)"), strings.HasSuffix(source, "(devEngines.packageManager)"):
 			return preflightapi.NormalizeNodeRuntimeRequirement(value)
+		case runtime == "ruby":
+			return preflightapi.NormalizeSetupRuntimeRequirement(runtime, strings.TrimPrefix(value, "ruby-"))
 		case runtime == "go":
 			value = strings.TrimPrefix(value, "go")
 			if strings.Contains(source, "go.mod (") {

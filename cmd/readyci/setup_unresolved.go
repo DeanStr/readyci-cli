@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,9 +15,12 @@ import (
 // feedback establishes it.
 const (
 	setupUnresolvedRuntimeDeclarationNotApplied = "runtime_declaration_not_applied"
+	setupUnresolvedSequentialRuntime            = "sequential_runtime_selection"
 	setupUnresolvedRuntimeFamilyUnsupported     = "runtime_family_unsupported"
 	setupUnresolvedOpaqueEntrypoint             = "opaque_entrypoint"
 	setupUnresolvedDependencyPreparationUnknown = "dependency_preparation_unknown"
+	setupUnresolvedDependencyPlacement          = "dependency_placement_unconfirmed"
+	setupUnresolvedPackageConfigExcluded        = "package_config_excluded"
 	setupUnresolvedUpstreamJobNotFound          = "upstream_job_not_found"
 )
 
@@ -32,12 +34,17 @@ type setupUnresolvedItem struct {
 	Source   string `json:"source"`
 	Declared string `json:"declared,omitempty"`
 	Detail   string `json:"detail"`
+	// The requirement selected while merging repository declarations.
+	// Recomputed for each import preview, never read from saved configuration.
+	conflictsWith string
 }
 
 // Note is the human review note for the item.
 func (item setupUnresolvedItem) Note() string {
 	switch item.Kind {
-	case setupUnresolvedDependencyPreparationUnknown:
+	case setupUnresolvedPackageConfigExcluded:
+		return "Upload review: " + item.Detail
+	case setupUnresolvedDependencyPreparationUnknown, setupUnresolvedDependencyPlacement:
 		return "Preparation review: " + item.Detail
 	case setupUnresolvedUpstreamJobNotFound:
 		return "Import review: " + item.Detail
@@ -139,13 +146,13 @@ const setupOpaqueEntrypointRemedy = "; the runtimes and dependency preparation i
 // preparation stay unknown until a run.
 func setupOpaqueEntrypoints(root string, commands []string) []setupUnresolvedItem {
 	var items []setupUnresolvedItem
-	entries, _ := setupRuntimeCommands(root, commands)
+	entries, _ := new(setupRuntimeInspection).runtimeCommands(root, commands)
 	for _, entry := range entries {
 		if !entry.InferRuntimes || entry.Command == setupPythonVenvPreparation {
 			continue // Conditional lifecycle hooks are not entrypoints.
 		}
-		for _, call := range setupExpandedShellCommands(entry.Command) {
-			if _, wrapper := setupLiteralBashPayload(call); wrapper {
+		for _, call := range entry.shell.calls {
+			if _, _, wrapper := setupLiteralBashPayload(call); wrapper {
 				continue // Its literal payload is inspected separately.
 			}
 			invocation := executableShellCommandFromCommand(call)
@@ -312,23 +319,19 @@ func setupMilestoneSummary(report setupReport) string {
 	if environment == nil || environment.Status == "blocked" || report.Check == "" || report.ConfigStatus != "ok" && report.ProposedConfig == "" {
 		return ""
 	}
-	summary := "configuration generated"
-	if report.ConfigStatus == "ok" && !report.configGenerated {
-		summary = "configuration valid"
+	summary := "Configuration generated."
+	if report.ProposedConfig == "" {
+		summary = "Configuration valid."
 	}
-	separator := ", but "
-	if environment.WorkerCapability != nil {
-		summary += " and runner compatible"
+	if len(environment.DependencyCapabilities) > 0 {
+		summary += " Individual checks have compatible runners. Shared placement is unconfirmed."
+	} else if environment.WorkerCapability != nil {
+		summary += " Runner compatible."
 	} else {
-		summary += "; runner compatibility not checked until you sign in"
-		separator = "; "
+		summary += " Runner compatibility unchecked."
 	}
-	switch count := len(environment.Unresolved); count {
-	case 0:
-		return summary + "; the first run confirms that the tests produce feedback."
-	case 1:
-		return summary + separator + "the unresolved item listed is unconfirmed until the first run produces test feedback."
-	default:
-		return fmt.Sprintf("%s%sthe %d unresolved items listed are unconfirmed until the first run produces test feedback.", summary, separator, count)
+	if len(environment.Unresolved) > 0 {
+		summary += " Review unresolved items."
 	}
+	return summary + " Confirm test execution in the run output."
 }

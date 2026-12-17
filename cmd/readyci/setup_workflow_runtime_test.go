@@ -26,7 +26,7 @@ func TestSetupTranslatesStaticWorkflowRuntimeActions(t *testing.T) {
 			if len(candidates) != 1 || len(candidates[0].Unsupported) != 0 || len(candidates[0].AutomaticUnsupported) != 0 {
 				t.Fatalf("static runtime action requires manual translation: %+v", candidates)
 			}
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates)
+			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -67,7 +67,7 @@ func TestSetupWorkflowCheckLatestRetainsNumericRequirements(t *testing.T) {
 			if len(candidates) != 1 || len(candidates[0].Unsupported) != 0 || candidates[0].RuntimeRequirements[tc.runtime] != tc.required {
 				t.Fatalf("check-latest lost the numeric workflow requirement: %+v", candidates)
 			}
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates)
+			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,7 +105,7 @@ func TestSetupWorkflowRuntimeSelectorsWithoutNumericTranslationAreReviewNotes(t 
 			if len(candidates) != 1 || len(candidates[0].Unsupported) != 0 || candidates[0].RuntimeRequirements[tc.runtime] != "" || len(candidates[0].Unresolved) != 1 || len(candidates[0].RuntimeNotes) != 0 {
 				t.Fatalf("untranslated selector was emitted or blocked import: %+v", candidates)
 			}
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates)
+			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,7 +133,7 @@ func TestSetupWorkflowRuntimeActionsKeepUnsupportedSemanticsExplicit(t *testing.
 			if len(candidates) != 1 || len(candidates[0].Unsupported) == 0 {
 				t.Fatalf("unsupported action semantics were silently omitted: %+v", candidates)
 			}
-			if template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates); err == nil || template != "" {
+			if template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests"); err == nil || template != "" {
 				t.Fatalf("unsupported runtime action was automatically selected: %q %v", template, err)
 			}
 		})
@@ -148,7 +148,7 @@ func TestSetupWorkflowRuntimeFilesAndRepositoryDeclarationsAreConjoined(t *testi
 	if len(candidates) != 1 || candidates[0].RuntimeRequirements["go"] != "1.25.13" || len(candidates[0].Unsupported) != 0 {
 		t.Fatalf("Go action version-file was not preserved: %+v", candidates)
 	}
-	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, candidates)
+	template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestSetupOpaqueHarnessKeepsActionRuntimeAndRepositoryMinimum(t *testing.T) 
 	repo := t.TempDir()
 	writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module fixture\ngo 1.24\n")
 	writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-go@v5\n        with:\n          go-version: '1.25'\n      - run: ./scripts/test\n")
-	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, "github-actions"))
+	template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
 	if err != nil {
 		t.Fatal(err)
 	}

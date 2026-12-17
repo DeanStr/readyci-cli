@@ -13,22 +13,45 @@ func executeResolvedCheck(name string, cfg config.ProjectConfig, configPath stri
 }
 
 func executeCheckPlan(plan checkRunPlan, cfg config.ProjectConfig, configPath string, executionOptions checkExecutionOptions) error {
+	var warm []affectedCheckPlan
+	if !executionOptions.DryRun || executionOptions.SelectionMode != "warm" {
+		var err error
+		warm, err = dependencyWarmPlansForAffected(".", []affectedCheckPlan{{Plan: plan}}, cfg, checkResolveOptions{APIURL: plan.Options.APIURL, ProjectID: plan.Options.ProjectID, Changes: plan.Options.ChangeMode, SkipWarm: plan.SkipWarm})
+		if err != nil {
+			return err
+		}
+	}
+	warmChecks := checkRunPlansFromAffected(warm)
 	if executionOptions.DryRun {
 		ctx, stop := signalContext()
 		defer stop()
 		token, tokenErr := effectiveAPIToken(executionOptions.APIURL, executionOptions.APIToken)
 		diagnosticPlan := applyProjectHomeRegionForDiagnosticsBestEffort(ctx, plan, executionOptions.APIURL, token)
-		report, err := buildCheckDryRunReport(ctx, ".", cfg, configPath, diagnosticPlan)
+		// Setup consent covers the whole upload. A check diagnostic
+		// describes only the selected check's source view.
+		var upload []checkRunPlan
+		if executionOptions.Preview != nil && len(warmChecks) > 0 {
+			upload = append(warmChecks, plan)
+		}
+		report, err := buildCheckDryRunReport(ctx, ".", cfg, configPath, diagnosticPlan, upload...)
 		if err != nil {
 			return err
 		}
+		report.PlannedDependencyChecks = make([]string, len(warmChecks))
+		for i, installer := range warmChecks {
+			report.PlannedDependencyChecks[i] = installer.Name
+		}
 		report.Warnings = append(report.Warnings, executionOptions.Warnings...)
 		if executionOptions.SelectionMode != "warm" {
-			preparation, err := dependencyWarmPreview(".", []affectedCheckPlan{{Plan: plan}}, cfg, checkResolveOptions{APIURL: plan.Options.APIURL, ProjectID: plan.Options.ProjectID, Changes: plan.Options.ChangeMode, SkipWarm: plan.SkipWarm})
+			report.Warnings = append(report.Warnings, dependencyWarmNotes(warm, plan.SkipWarm)...)
+		}
+		// Guided setup already reports the worker capability preflight.
+		if executionOptions.Preview == nil {
+			warnings, err := runtimeDownloadWarnings([]checkRunPlan{plan}, warm)
 			if err != nil {
 				return err
 			}
-			report.Warnings = append(report.Warnings, preparation...)
+			report.Warnings = append(report.Warnings, warnings...)
 		}
 		if tokenErr != nil {
 			report.Warnings = append(report.Warnings, "token-based diagnostics skipped: "+tokenErr.Error())
@@ -41,6 +64,10 @@ func executeCheckPlan(plan checkRunPlan, cfg config.ProjectConfig, configPath st
 				Warnings:       executionOptions.Warnings,
 				SelectedReason: executionOptions.SelectedReason,
 			}))
+		}
+		if executionOptions.Preview != nil {
+			executionOptions.Preview(report)
+			return nil
 		}
 		if executionOptions.JSONOutput {
 			return writeJSONOutput(report)
@@ -67,14 +94,6 @@ func executeCheckPlan(plan checkRunPlan, cfg config.ProjectConfig, configPath st
 		return err
 	}
 	plan.Options.APIToken = token
-	warm, err := dependencyWarmPlansForAffected(".", []affectedCheckPlan{{Plan: plan}}, cfg, checkResolveOptions{APIURL: plan.Options.APIURL, ProjectID: plan.Options.ProjectID, Changes: plan.Options.ChangeMode, SkipWarm: plan.SkipWarm})
-	if err != nil {
-		return err
-	}
-	warmChecks := make([]checkRunPlan, 0, len(warm))
-	for _, selected := range warm {
-		warmChecks = append(warmChecks, selected.Plan)
-	}
 	if executionOptions.Watch {
 		return watchCheck(plan, warmChecks, token, executionOptions.WatchInterval)
 	}

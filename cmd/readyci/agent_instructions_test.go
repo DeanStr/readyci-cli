@@ -14,28 +14,28 @@ func TestAgentInstructionsPrintAndInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agent instructions print: %v", err)
 	}
-	requireCLITestOutputContains(t, output, "name: readyci-verify", "fixture artifacts need preview/apply", "readyci verify --json --progress=status", "Do not ask for admin tokens", "Plan the smallest relevant verification")
+	requireCLITestOutputContains(t, output, "name: readyci-verify", "readyci verify --json --progress=status", "references/advanced.md", "references/setup.md")
 	output, err = captureStdoutForCLITest(t, func() error {
 		return agentInstructionsPrintCommand([]string{"--target", "agents-md"})
 	})
 	if err != nil {
 		t.Fatalf("agent AGENTS.md instructions print: %v", err)
 	}
-	requireCLITestOutputContains(t, output, agentInstructionsStart, "Use Ready CI as the verification protocol", "Keep `--task-id` stable", "fresh `--idempotency-key`")
+	requireCLITestOutputContains(t, output, agentInstructionsStart, "readyci agent plan --json", "--task-id", "--idempotency-key")
 	output, err = captureStdoutForCLITest(t, func() error {
 		return agentInstructionsPrintCommand([]string{"--target", "codex"})
 	})
 	if err != nil {
 		t.Fatalf("agent codex instructions print: %v", err)
 	}
-	requireCLITestOutputContains(t, output, "Ready CI Verification", "--intent edit-loop", "repair", "readyci.verification.v0alpha1")
+	requireCLITestOutputContains(t, output, "Ready CI Verification", "--intent edit-loop", "repair", "readyci agent explain --json")
 	output, err = captureStdoutForCLITest(t, func() error {
 		return agentInstructionsPrintCommand([]string{"--target", "generic-shell"})
 	})
 	if err != nil {
 		t.Fatalf("agent generic shell instructions print: %v", err)
 	}
-	requireCLITestOutputContains(t, output, "Ready CI Shell Contract", "schema_version", "Never store token values", "Preview generated artifacts")
+	requireCLITestOutputContains(t, output, "Ready CI Shell Contract", "Never store token values", "readyci agent artifacts plan --json")
 	output, err = captureStdoutForCLITest(t, func() error {
 		return agentInstructionsPrintCommand([]string{"--target", "slash-commands"})
 	})
@@ -88,12 +88,12 @@ checks:
 	if err != nil {
 		t.Fatalf("read portable skill: %v", err)
 	}
-	requireCLITestOutputContains(t, string(skillData), "description: Verify code changes with Ready CI remote checks", "/readyci-final", "readyci runs logs --tail 200 --include-lifecycle --json RUN_ID")
+	requireCLITestOutputContains(t, string(skillData), readyCIAgentSkill())
 	skillData, err = os.ReadFile(filepath.Join(".claude", "skills", "readyci-verify", "SKILL.md"))
 	if err != nil {
 		t.Fatalf("read claude skill: %v", err)
 	}
-	requireCLITestOutputContains(t, string(skillData), "description: Verify code changes with Ready CI remote checks", "/readyci-final", "readyci runs logs --tail 200 --include-lifecycle --json RUN_ID")
+	requireCLITestOutputContains(t, string(skillData), readyCIAgentSkill())
 
 	if _, err := captureStdoutForCLITest(t, func() error {
 		return agentInstructionsInstallCommand(nil)
@@ -119,7 +119,7 @@ checks:
 		t.Fatalf("read AGENTS.md: %v", err)
 	}
 	requireCLITestOutputContains(t, output, "wrote AGENTS.md")
-	requireCLITestOutputContains(t, string(agentsData), agentInstructionsStart, "Do not request admin tokens", "--intent final-handoff", "run_id", "classification")
+	requireCLITestOutputContains(t, string(agentsData), agentInstructionsStart, "admin credentials", "--intent final-handoff", "run_id", "classification")
 
 	output, err = captureStdoutForCLITest(t, func() error {
 		return agentInstructionsInstallCommand([]string{"--target", "cursor-skill"})
@@ -143,7 +143,7 @@ checks:
 	if err != nil {
 		t.Fatalf("agent setup: %v\n%s", err, output)
 	}
-	requireCLITestOutputContains(t, output, "wrote .agents/skills/readyci-verify/SKILL.md", "status: ok", "readyci verify --json --progress=status --intent edit-loop")
+	requireCLITestOutputContains(t, output, "wrote .agents/skills/readyci-verify/SKILL.md", "verify my changes")
 
 	skillOnlyRepo := t.TempDir()
 	if err := os.Chdir(skillOnlyRepo); err != nil {
@@ -185,7 +185,7 @@ checks:
 	if err != nil {
 		t.Fatalf("fresh agent setup: %v\n%s", err, output)
 	}
-	requireCLITestOutputContains(t, output, "wrote .agents/skills/readyci-verify/SKILL.md", "status: ok")
+	requireCLITestOutputContains(t, output, "wrote .agents/skills/readyci-verify/SKILL.md", "verify my changes")
 	if strings.Contains(output, "file is not installed") {
 		t.Fatalf("fresh skill-only setup reported optional files as missing:\n%s", output)
 	}
@@ -280,6 +280,10 @@ func TestAgentInstructionInstallDoesNotWriteThroughLinksThatLeaveTheRepository(t
 		"skill directory outside": {
 			arrange: func(t *testing.T) { link(t, outside, ".claude") },
 			refusal: "refusing to write .claude/skills/readyci-verify/SKILL.md: a symbolic link leads it outside the working directory",
+		},
+		"skill references outside": {
+			arrange: func(t *testing.T) { link(t, outside, ".agents/skills/readyci-verify/references") },
+			refusal: "refusing to write .agents/skills/readyci-verify/references/setup.md: a symbolic link leads it outside",
 		},
 		"skill file outside": {
 			arrange: func(t *testing.T) { link(t, victim, filepath.Join(".agents", "skills", "readyci-verify", "SKILL.md")) },
@@ -390,4 +394,43 @@ func TestAgentInstructionInstallDoesNotWriteThroughLinksThatLeaveTheRepository(t
 			}
 		}
 	})
+}
+
+func TestAgentSetupBeforeConfiguration(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"python":         {"test_sample.py": "def test_sample(): pass\n"},
+		"delegated node": {"package.json": `{"scripts":{"test":"npm run suite"}}`},
+		"inferable go":   {"go.mod": "module example.com/fixture\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
+			t.Setenv("READYCI_API_TOKEN", "")
+			t.Setenv("READYCI_PROJECT_ID", "")
+			for file, data := range files {
+				writeFileForRepoMapTest(t, file, data)
+			}
+			output, err := captureStdoutForCLITest(t, func() error { return agentSetupCommand(nil) })
+			if err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+			requireCLITestOutputContains(t, output, "readyci-verify", "READYCI_API_TOKEN", "READYCI_PROJECT_ID", "Set up Ready CI")
+			if strings.Contains(output, "readyci verify --") {
+				t.Fatal("suggested verification before setup")
+			}
+			if _, err := os.Lstat(".readyci.yml"); !os.IsNotExist(err) {
+				t.Fatal("installer created project configuration")
+			}
+			report := buildAgentInstructionsDoctorReport("AGENTS.md")
+			if report.Status != "ok" {
+				t.Fatalf("missing configuration blocked installation: %+v", report)
+			}
+			for _, c := range report.Checks {
+				if c.Name == "readyci_config" && c.Status == "warn" {
+					return
+				}
+			}
+			t.Fatal("doctor did not distinguish missing configuration")
+		})
+	}
 }

@@ -272,6 +272,12 @@ func TestSetupRuntimeScopeInheritsOwningWorkspaceManager(t *testing.T) {
 			writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), manifest)
 			writeFileForRepoMapTest(t, filepath.Join(root, "web/package.json"), `{"engines":{"node":">=24"}}`)
 			requirements, notes := setupDeclaredRuntimeRequirements(root, []string{"pnpm --dir web test"})
+			if workspace == "package.json" {
+				if len(notes) != 0 || requirements["pnpm"] != "installed" || requirements["node"] != ">=24" {
+					t.Fatalf("non-owning workspace changed the manager: %v %v", requirements, notes)
+				}
+				return
+			}
 			if len(notes) != 0 || requirements["pnpm"] != setupSveltePnpmIntegrityPin || requirements["node"] != ">=24" {
 				t.Fatalf("workspace manager or child engines lost: requirements=%v error=%v", requirements, notes)
 			}
@@ -298,14 +304,16 @@ func TestSetupRuntimeScopeRejectsUnsupportedWorkspacePatterns(t *testing.T) {
 			t.Run(workspace+"/"+pattern, func(t *testing.T) {
 				root := t.TempDir()
 				manifest := `{"packageManager":"pnpm@11.15.1"}`
+				command := "pnpm --dir web test"
 				if workspace == "package.json" {
-					manifest = strings.TrimSuffix(manifest, "}") + `,"workspaces":["` + pattern + `"]}`
+					command = "cd web && npm test"
+					manifest = `{"packageManager":"npm@11.3.0","workspaces":["` + pattern + `"]}`
 				} else {
 					writeFileForRepoMapTest(t, filepath.Join(root, workspace), "packages: ['"+pattern+"']\n")
 				}
 				writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), manifest)
 				writeFileForRepoMapTest(t, filepath.Join(root, "web/package.json"), `{"engines":{"node":">=24"}}`)
-				if requirements, notes := setupDeclaredRuntimeRequirements(root, []string{"pnpm --dir web test"}); len(notes) == 0 || !strings.Contains(strings.Join(notes, "; "), "workspace") {
+				if requirements, notes := setupDeclaredRuntimeRequirements(root, []string{command}); len(notes) == 0 || !strings.Contains(strings.Join(notes, "; "), "workspace") {
 					t.Fatalf("unsupported workspace pattern silently lost manager pin: requirements=%v error=%v", requirements, notes)
 				}
 			})
@@ -506,7 +514,7 @@ func TestSetupImportedComponentRuntimeScope(t *testing.T) {
 			if len(candidates) != 1 {
 				t.Fatalf("candidates=%+v", candidates)
 			}
-			candidate, err := validateSetupImport(candidates[0])
+			candidate, err := selectSetupImport(candidates[0].ID, candidates)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -545,4 +553,49 @@ func setupTemplateRuntimeNotes(t *testing.T, root, template string) []string {
 		notes = append(notes, checkNotes...)
 	}
 	return notes
+}
+
+func TestSetupSourceKeepsLaunchRequirements(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, "web/package.json"), `{"engines":{"node":">=22.15"}}`)
+	for _, command := range []string{"cd web && source ./check.sh", "cd web && . ./check.sh"} {
+		got, items := setupDeclaredRuntimeRequirementsForSelection(root, []string{command}, map[string]string{"node": "22"})
+		if len(items) != 0 || preflightapi.RuntimeVersionSatisfies("22.14.0", got["node"]) || !preflightapi.RuntimeVersionSatisfies("22.15.0", got["node"]) {
+			t.Errorf("%s: %v %v", command, got, items)
+		}
+	}
+}
+
+func TestSetupEnvAttachedDirectory(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"engines":{"node":"18"}}`)
+	writeFileForRepoMapTest(t, filepath.Join(root, "web/package.json"), `{"engines":{"node":"22"}}`)
+	for _, command := range []string{"/usr/bin/env -Cweb npm test", "env -C web npm test", "env --chdir=web npm test"} {
+		if got, notes := setupDeclaredRuntimeRequirements(root, []string{command}); got["node"] != "22" || len(notes) != 0 {
+			t.Errorf("%s: %v %v", command, got, notes)
+		}
+	}
+}
+
+func TestSetupBundlerExecRuntime(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, "web/package.json"), `{"engines":{"node":"22.14.0"}}`)
+	for _, command := range []string{"bundle exec bash -c 'cd web && npm ci'", "bundler _2.6.9_ exe npm --prefix web ci"} {
+		got, notes := setupDeclaredRuntimeRequirements(root, []string{command})
+		if len(notes) != 0 || got["node"] != "22.14.0" || got["npm"] == "" || got["ruby"] == "" {
+			t.Errorf("%s: %v %v", command, got, notes)
+		}
+	}
+}
+
+func TestSetupMissingNpmPrefix(t *testing.T) {
+	root := t.TempDir()
+	writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"engines":{"node":"20"},"scripts":{"test":"bundle exec rspec"}}`)
+	writeFileForRepoMapTest(t, filepath.Join(root, "app/other"), "")
+	for _, command := range []string{"npm --prefix app install-test", "npm --prefix app install-test pkg", "npm --prefix app test"} {
+		got, notes := setupDeclaredRuntimeRequirements(root, []string{command})
+		if got["node"] == "20" || got["ruby"] != "" || !strings.Contains(strings.Join(notes, " "), "app/package.json") {
+			t.Errorf("%s: %v %v", command, got, notes)
+		}
+	}
 }

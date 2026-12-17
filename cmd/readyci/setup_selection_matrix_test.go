@@ -2,11 +2,8 @@ package main
 
 import (
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/DeanStr/readyci-cli/pkg/config"
 )
 
 func setupSelectionTestRepo(t *testing.T, files map[string]string) string {
@@ -17,64 +14,6 @@ func setupSelectionTestRepo(t *testing.T, files map[string]string) string {
 		writeFileForRepoMapTest(t, filepath.Join(repo, filepath.FromSlash(name)), data)
 	}
 	return repo
-}
-
-// A nightly suite does not gate changes, so it cannot make the gating test
-// job ambiguous. It stays reported, and is imported only when nothing gates.
-func TestSetupSelectionIgnoresScheduledOnlyTestJobs(t *testing.T) {
-	const gating = "on: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n"
-	const nightly = "on:\n  schedule:\n    - cron: '0 6 * * *'\n  workflow_dispatch:\njobs:\n  race-tests:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test -race ./...\n"
-	for _, tc := range []struct {
-		name, selected string
-		files          map[string]string
-		notImported    []string
-	}{
-		{
-			name:        "beside a gating test job",
-			files:       map[string]string{".github/workflows/ci.yml": gating, ".github/workflows/nightly.yml": nightly},
-			selected:    "github-actions:.github/workflows/ci.yml:test",
-			notImported: []string{"github-actions:.github/workflows/nightly.yml:race-tests"},
-		},
-		{
-			name:     "alone",
-			files:    map[string]string{".github/workflows/nightly.yml": nightly},
-			selected: "github-actions:.github/workflows/nightly.yml:race-tests",
-		},
-		{
-			// Any other event gates; otherwise both jobs would compete.
-			name:        "beside a pull_request_target job",
-			files:       map[string]string{".github/workflows/ci.yml": strings.Replace(gating, "[push, pull_request]", "pull_request_target", 1), ".github/workflows/nightly.yml": nightly},
-			selected:    "github-actions:.github/workflows/ci.yml:test",
-			notImported: []string{"github-actions:.github/workflows/nightly.yml:race-tests"},
-		},
-		{
-			name:  "beside a manual-only test job",
-			files: map[string]string{".github/workflows/nightly.yml": nightly, ".github/workflows/manual.yml": "on: workflow_dispatch\njobs:\n  unit-tests:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := setupSelectionTestRepo(t, tc.files)
-			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"}, setupImportCandidates(repo, ""))
-			if tc.selected == "" {
-				// With nothing gating, non-gating test jobs still compete.
-				if err == nil && len(setupImportedCandidates(t, template)) != 0 {
-					t.Fatalf("one of two non-gating test jobs was imported:\n%s", template)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := setupImportedCandidates(t, template); !reflect.DeepEqual(got, []string{tc.selected}) {
-				t.Fatalf("imported %v, want %s:\n%s", got, tc.selected, template)
-			}
-			for _, id := range tc.notImported {
-				if !strings.Contains(template, `# Not imported: "`+id+`"`) {
-					t.Fatalf("scheduled job %s was not reported:\n%s", id, template)
-				}
-			}
-		})
-	}
 }
 
 func TestWorkflowImportTranslatesSetupUV(t *testing.T) {
@@ -112,68 +51,30 @@ func TestWorkflowImportTranslatesSetupUV(t *testing.T) {
 	}
 }
 
-// A matrix job imports one variant only when a runner admits it. Variants with
-// every runtime declaration applied are offered first, in upstream order, so the
-// moving "stable" selector is offered last. go.mod's floor is sealed with each pin.
-func TestSetupSelectionImportsTheFirstRunnerAdmittedMatrixVariant(t *testing.T) {
+func TestSetupOnlyImportsRequestedVariant(t *testing.T) {
 	const workflow = "jobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        go: ['stable', '1.24', '1.25']\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-go@v5\n        with:\n          go-version: ${{ matrix.go }}\n      - run: go test ./...\n"
-	for _, tc := range []struct {
-		name     string
-		admitted string
-		known    bool
-		asked    []string
-		selected bool
-	}{
-		{name: "second applied variant admitted", admitted: "1.25,>=1.24", known: true, asked: []string{"1.24,>=1.24", "1.25,>=1.24"}, selected: true},
-		{name: "no variant admitted", admitted: "none", known: true, asked: []string{"1.24,>=1.24", "1.25,>=1.24", ">=1.24"}},
-		{name: "no admission answer", known: false, asked: []string{"1.24,>=1.24"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := setupSelectionTestRepo(t, map[string]string{".github/workflows/ci.yml": workflow})
-			var asked []string
-			options := setupOptions{Profile: "remote-ci", variantAdmission: func(template, check string) (bool, bool) {
-				cfg, err := config.ParseProjectConfig([]byte(template), "variant")
-				if err != nil {
-					t.Fatal(err)
-				}
-				version := cfg.Checks[check].RuntimeRequirements["go"]
-				asked = append(asked, version)
-				return version == tc.admitted, tc.known
-			}}
-			template, err := setupDetectedTemplate(repo, "fixture", options, setupImportCandidates(repo, ""))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(asked, tc.asked) {
-				t.Fatalf("admission order = %q, want %q", asked, tc.asked)
-			}
-			imported := setupImportedCandidates(t, template)
-			if !tc.selected {
-				if len(imported) != 0 || !strings.Contains(template, "# Ready CI setup scope: language default only") {
-					t.Fatalf("an unadmitted variant was imported:\n%s", template)
-				}
-				return
-			}
-			if len(imported) != 1 || !strings.HasPrefix(imported[0], "github-actions:.github/workflows/ci.yml:test:matrix:") || !strings.Contains(template, `go: "1.25,>=1.24"`) {
-				t.Fatalf("admitted variant was not imported: %v\n%s", imported, template)
-			}
-			if !strings.Contains(template, `# Selected matrix variant: "go=1.25"; sibling variants below are not run.`) || !strings.Contains(template, `; matrix: "go=1.24"`) || !strings.Contains(template, `; matrix: "go=stable"`) {
-				t.Fatalf("single-variant import was not disclosed:\n%s", template)
-			}
-			cfg, err := config.ParseProjectConfig([]byte(template), "selected")
-			if err != nil {
-				t.Fatal(err)
-			}
-			check := cfg.Checks["test"]
-			command := check.Command
-			if len(check.Steps) == 1 {
-				command = check.Steps[0].Command
-			}
-			if command != "bash -e -c 'go test ./...'" {
-				t.Fatalf("selected variant command = %q:\n%s", command, template)
-			}
-		})
+
+	repo := setupSelectionTestRepo(t, map[string]string{".github/workflows/ci.yml": workflow})
+	preview, err := proposeSetupConfig(repo, "fixture", setupOptions{Detect: true, Profile: "remote-ci", ImportSource: "github-actions"})
+	if err != nil || len(preview.ImportCandidates) != 4 || preview.ProposedConfig != "" {
+		t.Fatalf("inventory=%+v err=%v", preview, err)
 	}
+	for _, candidate := range preview.ImportCandidates {
+		if candidate.Matrix["go"] != "1.25" {
+			continue
+		}
+		template, err := explicitTestTemplate(repo, candidate.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{candidate.ID, `go: "1.25,>=1.24"`, `# Selected matrix variant: "go=1.25"`, `; matrix: "go=1.24"`, `; matrix: "go=stable"`, "bash -e -c 'go test ./...'"} {
+			if !strings.Contains(template, want) {
+				t.Errorf("missing %q in %s", want, template)
+			}
+		}
+		return
+	}
+	t.Fatal("missing Go 1.25 variant")
 }
 
 // uv run syncs the project's locked environment and then runs its command, so
@@ -185,22 +86,18 @@ func TestSetupSelectionImportsAUVRunToxMatrixVariant(t *testing.T) {
 	writeFileForRepoMapTest(t, filepath.Join(repo, "pyproject.toml"), "[project]\nname = \"fixture\"\nversion = \"1\"\nrequires-python = \">=3.10\"\n")
 	writeFileForRepoMapTest(t, filepath.Join(repo, "uv.lock"), "version = 1\n")
 	writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/tests.yml"), workflow)
-	var asked []string
-	options := setupOptions{Profile: "remote-ci", variantAdmission: func(template, check string) (bool, bool) {
-		cfg, err := config.ParseProjectConfig([]byte(template), "variant")
-		if err != nil {
-			t.Fatal(err)
+	var id string
+	for _, candidate := range setupImportCandidates(repo, "github-actions") {
+		if candidate.Matrix["python"] == "3.12" {
+			id = candidate.ID
 		}
-		version := cfg.Checks[check].RuntimeRequirements["python"]
-		asked = append(asked, version)
-		return strings.HasPrefix(version, "3.12"), true
-	}}
-	template, err := setupDetectedTemplate(repo, "fixture", options, setupImportCandidates(repo, ""))
+	}
+	template, err := explicitTestTemplate(repo, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if imported := setupImportedCandidates(t, template); len(imported) != 1 || !strings.HasPrefix(imported[0], "github-actions:.github/workflows/tests.yml:tests:matrix:") {
-		t.Fatalf("uv run tox variant was not imported (asked %q): %v\n%s", asked, imported, template)
+		t.Fatalf("uv run tox variant was not imported %v\n%s", imported, template)
 	}
 	if !strings.Contains(template, `TOX_ENV: "py3.12"`) || !strings.Contains(template, `"~/.cache/uv"`) || strings.Contains(template, "Preparation review: Python tests") {
 		t.Fatalf("selected variant lost its environment or uv cache, or reported missing dependency preparation:\n%s", template)
@@ -244,33 +141,129 @@ func TestExecutableShellCommandUnwrapsUVRun(t *testing.T) {
 	}
 }
 
-func TestSetupRecognizesToxAndNoxTestSelections(t *testing.T) {
-	for command, tests := range map[string]bool{
-		"tox":                              true,
-		"tox run":                          true,
-		"tox -p auto":                      true,
-		"tox run -e py3.12":                true,
-		"tox -e py312,lint":                true,
-		"tox -epy312":                      true,
-		"tox run -e stress-py3.14":         true,
-		"tox run -e $ENV":                  true,
-		"tox run -m ci":                    true,
-		"tox run -e typing":                false,
-		"tox -e lint,docs":                 false,
-		"tox --envlist=style":              false,
-		"tox run -e pre-commit":            false,
-		"tox run -e docs -- -W tests":      false,
-		"nox":                              true,
-		"nox -s tests-3.12":                true,
-		"nox -s lint tests":                true,
-		"nox -k unit":                      true,
-		"nox -s lint mypy":                 false,
-		"nox --session=docs":               false,
-		"uv run --locked tox run -e mypy":  false,
-		"uv run --locked tox run -e py313": true,
-	} {
-		if got := setupCommandRunsTests(command); got != tests {
-			t.Errorf("setupCommandRunsTests(%q) = %v, want %v", command, got, tests)
+// Reduced from the pinned Click, JsonPath and jsoup cold-start jobs.
+func TestSetupProposesOneChangeMatrixWhenRootIsMissing(t *testing.T) {
+	const java = `on:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        java: [8, 17, 21]
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          java-version: ${{ matrix.java }}
+          distribution: temurin
+      - run: ./gradlew check
+`
+	const python = `on: [push, pull_request]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.14', '3.13']
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv run --locked --no-default-groups --group dev tox run
+        env:
+          TOX_ENV: py${{ matrix.python }}
+`
+	const key = ".github/workflows/test.yml"
+	newRepo := func(files map[string]string) string {
+		root := t.TempDir()
+		for path, data := range files {
+			writeFileForRepoMapTest(t, filepath.Join(root, path), data)
 		}
+		return root
+	}
+	options := setupOptions{Detect: true, Profile: "remote-ci"}
+	for _, tc := range []struct{ workflow, runtime, version string }{
+		{java, "java", "17"},
+		{strings.ReplaceAll(java, "./gradlew check", "mvn -X verify -B --file pom.xml"), "java", "17"},
+		{python, "python", "3.14"},
+	} {
+		root := newRepo(map[string]string{key: tc.workflow})
+		report, err := proposeSetupConfig(root, "fixture", options)
+		if err != nil || report.ImportScope == nil || report.ImportScope.Selected.Matrix[tc.runtime] != tc.version || len(report.ImportScope.Omitted) == 0 {
+			t.Fatalf("matrix selection: scope=%+v err=%v", report.ImportScope, err)
+		}
+		selected := report.ImportScope.Selected
+		explicit, err := explicitTestTemplate(root, selected.ID)
+		if err != nil || !strings.Contains(report.ProposedConfig, selected.ID) || explicit != report.ProposedConfig || strings.Contains(report.ProposedConfig, setupLocalScope) {
+			t.Fatalf("import scope missing: %s (%v)", report.ProposedConfig, err)
+		}
+		if _, err := setupDetectedTemplate(root, "fixture", options); err == nil {
+			t.Fatal("implicit check must not import a workflow")
+		}
+	}
+	for name, files := range map[string]map[string]string{
+		"ambiguous":          {key: java, ".github/workflows/other.yml": python},
+		"manual":             {key: strings.ReplaceAll(java, "pull_request", "workflow_dispatch")},
+		"no tests":           {key: strings.ReplaceAll(java, "./gradlew check", "echo ./gradlew check")},
+		"disabled tests":     {key: strings.ReplaceAll(java, "./gradlew check", "mvn verify -DskipTests")},
+		"component":          {key: strings.ReplaceAll(java, "- run:", "- working-directory: sub\n        run:")},
+		"suite axis":         {key: strings.ReplaceAll(java, "java: [8", "suite: [small, large]\n        java: [8")},
+		"unsupported action": {key: strings.ReplaceAll(java, "- run:", "- uses: third-party/action@v1\n      - run:")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report, err := proposeSetupConfig(newRepo(files), "fixture", options)
+			if err == nil || report.ProposedConfig != "" {
+				t.Fatalf("unexpected automatic selection: %s", report.ProposedConfig)
+			}
+		})
+	}
+	root := newRepo(map[string]string{key: java, "go.mod": "module example.com/unit\n"})
+	report, err := proposeSetupConfig(root, "fixture", options)
+	if err != nil || report.ImportScope != nil || !strings.Contains(report.ProposedConfig, "go test ./...") || !strings.Contains(report.ProposedConfig, setupLocalScope) {
+		t.Fatalf("local proposal lost precedence: %v %s", err, report.ProposedConfig)
+	}
+}
+
+// A workflow can cover checks omitted by a root test script, as in the
+// pinned ni and h3 checkouts. Preserve the runner, arguments and scope.
+func TestSetupPnpmExtendsOnlyTheSameSuite(t *testing.T) {
+	const workflow = `on: push
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pnpm install
+      - run: pnpm run lint
+      - run: pnpm run typecheck
+`
+	const coverage = "pnpm lint && pnpm typecheck && vitest --run --coverage"
+	for _, tc := range []struct {
+		name, body, extra string
+		imported          bool
+	}{
+		{"standalone", "vitest", "      - run: pnpm run test", true},
+		{"built output", coverage, "      - run: pnpm build\n      - run: pnpm vitest --coverage", true},
+		{"missing coverage", coverage, "      - run: pnpm build\n      - run: pnpm vitest", false},
+		{"different runner", "jest", "      - run: pnpm vitest", false},
+		{"filtered", "vitest", "      - run: pnpm test unit", false},
+		{"unchanged", coverage, "      - run: pnpm vitest --coverage", false},
+		{"unknown command", "vitest", "      - run: echo unsafe\n      - run: pnpm test", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"packageManager":"pnpm@11.20.0","scripts":{"lint":"eslint","typecheck":"tsc --noEmit","build":"tsc","test":"`+tc.body+`"}}`)
+			writeFileForRepoMapTest(t, filepath.Join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+			writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/test.yml"), workflow+tc.extra+"\n")
+			options := setupOptions{Detect: true, Profile: "remote-ci"}
+			report, err := proposeSetupConfig(root, "fixture", options)
+			if err != nil || (report.ImportScope != nil) != tc.imported || strings.Contains(report.ProposedConfig, "pnpm run lint") != tc.imported {
+				t.Fatalf("imported=%v err=%v\n%s", report.ImportScope != nil, err, report.ProposedConfig)
+			}
+			writeFileForRepoMapTest(t, filepath.Join(root, "go.mod"), "module example.com/unit\n")
+			mixed, err := proposeSetupConfig(root, "fixture", options)
+			if err != nil || mixed.ImportScope != nil || !strings.Contains(mixed.ProposedConfig, "go test ./...") || !strings.Contains(mixed.ProposedConfig, "pnpm test") {
+				t.Fatalf("lost local checks: %v\n%s", err, mixed.ProposedConfig)
+			}
+		})
 	}
 }

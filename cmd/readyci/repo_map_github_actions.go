@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -39,6 +40,16 @@ func scanRepoGitHubActions(cwd string, runtimePins ...map[string]string) repoGit
 	return out
 }
 
+func workflowRunsOnChange(on any) bool {
+	if events, ok := on.(map[string]any); ok {
+		_, push := events["push"]
+		_, pull := events["pull_request"]
+		return push || pull
+	}
+	events := yamlStringList(on)
+	return slices.Contains(events, "push") || slices.Contains(events, "pull_request")
+}
+
 func scanWorkflowFile(cwd, path string, runtimePins ...map[string]string) repoWorkflowMap {
 	rel := relPath(cwd, path)
 	data, err := os.ReadFile(path)
@@ -61,22 +72,25 @@ func scanWorkflowFile(cwd, path string, runtimePins ...map[string]string) repoWo
 		workflow.Problems = append(workflow.Problems, "workflow defines no inspectable jobs; its test scope requires explicit configuration")
 	}
 	sort.Strings(jobNames)
-	scheduledOnly := setupWorkflowScheduledOnly(parsed.On)
 	for _, name := range jobNames {
 		parsedJob := parsed.Jobs[name]
 		job := scanWorkflowJob(cwd, parsed, name, parsedJob, runtimePins...)
 		job.ID = "github-actions:" + rel + ":" + name
-		job.ScheduledOnly = scheduledOnly
+		if parsedJob.Strategy == nil && workflowRunsOnChange(parsed.On) {
+			job.changeJobOrder = 1
+		}
 		workflow.Jobs = append(workflow.Jobs, job)
 		if parsedJob.Strategy != nil {
 			variants, problems := setupWorkflowMatrixVariants(parsed, parsedJob)
 			workflow.Jobs[len(workflow.Jobs)-1].Unsupported = uniqueStrings(append(workflow.Jobs[len(workflow.Jobs)-1].Unsupported, problems...))
 			workflow.Jobs[len(workflow.Jobs)-1].ScopeUnknown = job.ScopeUnknown || len(problems) > 0
-			for index, variant := range variants {
+			for i, variant := range variants {
 				child := scanWorkflowJob(cwd, variant.Workflow, name, variant.Job, runtimePins...)
 				child.ID = job.ID + ":matrix:" + variant.Digest
 				child.ParentJobID, child.Matrix = job.ID, variant.Values
-				child.MatrixIndex, child.ScheduledOnly = index, scheduledOnly
+				if workflowRunsOnChange(parsed.On) {
+					child.changeJobOrder = i + 1
+				}
 				child.Requirements = append(child.Requirements, "This selects one explicit upstream matrix variant; sibling variants and upstream matrix scheduling are not imported.")
 				workflow.Jobs = append(workflow.Jobs, child)
 			}
@@ -86,36 +100,6 @@ func scanWorkflowFile(cwd, path string, runtimePins ...map[string]string) repoWo
 		workflow.Env = nil
 	}
 	return workflow
-}
-
-// A workflow that runs only on a schedule or by manual dispatch does not gate
-// changes. Any other or unrecognized trigger shape counts as gating.
-func setupWorkflowScheduledOnly(on any) bool {
-	var events []string
-	switch value := on.(type) {
-	case string:
-		events = []string{value}
-	case []any:
-		for _, item := range value {
-			name, ok := item.(string)
-			if !ok {
-				return false
-			}
-			events = append(events, name)
-		}
-	case map[string]any:
-		for name := range value {
-			events = append(events, name)
-		}
-	}
-	for _, event := range events {
-		switch strings.TrimSpace(event) {
-		case "schedule", "workflow_dispatch", "repository_dispatch":
-		default:
-			return false
-		}
-	}
-	return len(events) > 0
 }
 
 func scanWorkflowJob(cwd string, workflow repoWorkflowYAML, name string, parsedJob repoWorkflowJobYAML, runtimePins ...map[string]string) repoWorkflowJob {
@@ -160,10 +144,15 @@ func scanWorkflowJob(cwd string, workflow repoWorkflowYAML, name string, parsedJ
 		switch action, _, _ := strings.Cut(step.Uses, "@"); action {
 		case "actions/setup-go":
 			job.Runtimes = appendUniqueString(job.Runtimes, "go")
-		case "actions/setup-node", "pnpm/action-setup":
+		case "pnpm/action-setup":
+			job.Runtimes = appendUniqueString(job.Runtimes, "pnpm")
+			fallthrough
+		case "actions/setup-node":
 			job.Runtimes = appendUniqueString(job.Runtimes, "node")
 		case "actions/setup-python":
 			job.Runtimes = appendUniqueString(job.Runtimes, "python")
+		case "ruby/setup-ruby":
+			job.Runtimes = appendUniqueString(job.Runtimes, "ruby")
 		case "actions/setup-java":
 			job.Runtimes = appendUniqueString(job.Runtimes, "java")
 		case "unjs/setup-jup":

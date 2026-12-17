@@ -27,6 +27,32 @@ Use `.readyci.yml`, `.readyciignore`, `checks:`, and the `READYCI_*` environment
 namespace; `.preflight.yml`, `.preflight.yaml`, `.preflightignore`, and
 `commands:` are rejected.
 
+## First run
+
+**With a coding agent**, use existing checks first. If the project has none,
+ask the agent to read the test instructions and CI, then write one check
+directly in `.readyci.yml`. Preserve the working directory, test scope,
+runtime, installation steps and required services.
+
+**For interactive setup**, run `readyci setup` in your checkout. Review the
+commands, save the file, then confirm the upload. Setup can suggest root
+Make, Go, Rust or Node.js checks. Workflow imports are optional.
+
+A Go module without external dependencies can use this check.
+
+Replace `owner/repository` with your Ready CI project ID.
+
+```yaml
+project_id: owner/repository
+checks:
+  test:
+    command: go test ./...
+```
+
+Run `readyci config validate`, review `readyci check --dry-run test`, then run
+`readyci check test`. Confirm executed cases in `readyci runs tests --json RUN_ID`
+or a nonzero test count in the logs.
+
 ## Agent Verification Workflow
 
 Run an arbitrary command against the current Git worktree:
@@ -264,7 +290,7 @@ readyci groups logs GROUP_ID
 readyci groups cancel GROUP_ID
 readyci agent setup
 readyci agent plan --json --intent edit-loop
-readyci verify --json --progress=status --intent edit-loop --idempotency-key "$TASK_ID"
+readyci verify --json --progress=status --intent edit-loop --task-id "$TASK_ID"
 readyci verify --detach --json --intent edit-loop
 readyci sessions retry --json SESSION_ID
 readyci sessions rerun --json SESSION_ID
@@ -273,16 +299,16 @@ readyci affected --watch
 readyci check --retry 2 --open ci
 ```
 
-`readyci agent setup` installs Ready CI verification as a repo skill at
-`.agents/skills/readyci-verify/SKILL.md` and, by default, writes the Claude Code
-compatibility copy at `.claude/skills/readyci-verify/SKILL.md`, then runs the
-instructions doctor. The skill and every other instruction target also tell
-agents how to set up a repository that has no configuration or that
-`readyci setup` cannot select for: start from
-`readyci setup --preview --json`, translate the upstream test job, and confirm
-that tests executed before reporting setup complete. It does not write `AGENTS.md` unless you pass
-`--agents-md`; use that opt-in for agents that do not support skills or for
-teams that want always-loaded repo guidance. See the public
+`readyci agent setup` installs `readyci-verify` under `.agents/skills/` and
+`.claude/skills/` and checks the instructions locally. Keep `SKILL.md` and its
+`references/` directory together. Use `--claude=false` to skip the Claude copy
+or `--agents-md` to include a standalone block in `AGENTS.md`.
+
+You can install before creating `.readyci.yml`. Give the agent a scoped
+`READYCI_API_TOKEN` through its secret environment and provide
+`READYCI_PROJECT_ID` if the project ID is missing. In Codex, ask
+“Use $readyci-verify to set up Ready CI and run this repository’s tests.”
+Review the saved check and evidence of executed tests. See the public
 [workflow guides](https://readyci.com/docs/workflows) and
 [CLI reference](https://readyci.com/docs/cli) for the portable agent protocol.
 
@@ -302,7 +328,11 @@ fails closed when the retained source or frozen policy revision is unavailable.
 
 `readyci sync --dry-run` previews the bundle that would be uploaded without creating a run. Use `--check NAME` to inherit that check's `changes` mode, `--changes MODE` to override it, and `--json` when an agent or script needs exact counts and paths. `readyci check --dry-run --json NAME` adds the resolved command phases, image, runner size, network mode, cache paths, cache key files, artifacts, retries, and matrix variants to that sync preview. `readyci check --summary NAME` and `readyci affected --summary` print a compact dry-run view with command, image, services, timeout, artifacts, changed-file counts, and warnings such as artifact paths that are not mentioned by any command phase. After real runs, the worker also emits a stderr warning for any configured concrete artifact path that matched no files in the completed workspace.
 
-`readyci setup` is the safe first-run assistant. It guides you through sign-in, reviews detected configuration, asks before saving it, previews the selected check, and asks before running it remotely. Use `--yes` with existing credentials for automation, or `--preview` / `--json` for a report without writes or execution. Add `--write-config` to create `.readyci.yml` from the same detection logic as `readyci setup --print`, `--write-makefile` to write `readyci.mk`, `--write-helpers` to install the standard shell/ops helper scripts, `--makefile` to print stable Makefile wrapper targets for `readyci affected`, staged affected checks, warm runs, release runs with explicit network/runner/timeout flags, and affected audit, or `--helper shell-syntax --write-helper` / `--helper ops-config --write-helper` to install one helper script. Use `--profile strict` when you want generated configs to default to `network: none` after dependency warm-up, and use `readyci setup --print` when you only want to inspect the generated config. Rust workspaces can run `readyci affected cargo` to print package-aware affected-rule scaffolding from `cargo metadata`, including reverse dependents.
+Use `readyci setup --preview` for a read-only summary, `--print` to inspect
+the YAML offline or `--write-config` to save it without running. With existing
+credentials, `--yes` saves and runs without prompts. Setup skips installers
+when choosing a check. It also checks runner availability for the selected
+check's dependency preparation. Use `--check NAME` to select a check explicitly.
 
 `readyci doctor --check NAME` verifies local Git state, API health, auth, project settings, and fresh upload-capable worker matching when an admin token is available. Add `--json` when an agent or script needs structured diagnostics and exact next commands.
 
@@ -323,34 +353,28 @@ Git metadata from a synthetic baseline without original history or tags, so
 checkout depths other than a literal `1` require manual translation. Checkout
 `persist-credentials: false` is supported; checkout credentials are not imported.
 
-Automatic setup imports an unambiguous supported root workflow test job.
-Package scripts are inspected statically; placeholder scripts such as
-`test: echo TODO` do not establish a test entrypoint. Explicit workflow or
-configured runtime versions override version-manager defaults such as `.nvmrc`
-and `.go-version`, while compatible package engine bounds, language minimums and
-approved package-manager integrity pins still apply. A declaration that
-conflicts with the explicit version is reported as a review note instead.
-Multiple jobs and matrix variants require explicit selection and review:
+Setup prefers root commands. For a single pnpm test with separate `lint` and
+`typecheck` scripts, setup can propose a matching GitHub Actions job that
+adds lint, typechecking or a build before running the same tests.
+If no root command exists, setup can propose one Linux row from a single
+`test` or `tests` matrix triggered by pushes or pull requests. This covers
+conventional Java 17+ Maven and Gradle tests and Python 3 tox runs. Setup uses
+the first eligible row in workflow order. Review the selected version and
+omitted rows in the preview. Running `readyci check` without a configuration
+never selects a workflow on its own.
+
+To choose a workflow or nested Make command yourself, list options and select one ID.
 
 ```bash
-readyci setup --preview --json
-readyci setup --preview --json --candidate 'ID_FROM_PREVIEW'
-readyci setup --print --candidate 'ID_FROM_PREVIEW'
-readyci setup --write-config --candidate 'ID_FROM_PREVIEW'
+readyci setup --preview --import github-actions --json
+readyci setup --preview --import make --json
+readyci setup --candidate ID
 ```
 
-With no configuration file, an unambiguous automatic preview includes
-`proposed_config`, selected checks, effective network and runtime requirements,
-and capability preflight when authenticated. It writes no files and starts no
-runs. Imported previews also include `import_scope`: the selected
-candidate plus other discovered verification jobs and variants that it does not
-cover. The saved check records the selected candidate in `imported_from`, and
-generated YAML comments retain the omitted IDs and blockers. A check translated
-by hand can name its job in `imported_from.candidate` too; previews then compare
-that job's runtime declarations with it, and report `upstream_job_not_found`
-when the ID matches no current job. Selecting
-one candidate does not establish complete upstream or repository test coverage.
-Printing a selected configuration requires no sign-in and writes no files.
+The preview for a selected command includes `import_scope`. Saved checks
+record `imported_from` and list omitted jobs in comments. A hand-written
+check can set `imported_from.candidate` to compare current job runtime
+requirements. A missing job produces `upstream_job_not_found`.
 
 The inferred allowlist covers recognized dependency and runtime download
 destinations. It does not establish which external endpoints the tests need.
@@ -396,13 +420,6 @@ blocked. Provider contexts, secrets, status functions, outputs, dynamic matrices
 and unsupported functions still require explicit translation. This does not
 import dependent jobs, provider caches, or an entire upstream workflow.
 
-Guided setup groups matrix variants under their upstream job and displays each
-variant's concrete values and remaining blockers. Choose a numbered variant or
-paste its candidate ID. Selecting a blocked variant explains the problem and
-lets you choose again. The reviewed configuration identifies the selected
-candidate and the other jobs and variants left uncovered; `--yes` still
-requires an unambiguous supported job or an explicit `--candidate ID`.
-
 Provider contexts, secrets, job dependencies, services, conditions,
 failure-handling overrides, and unsupported actions remain explicit blockers.
 Runtime versions must be supported by the selected runner or its approved
@@ -415,8 +432,8 @@ from workflow setup actions and repository files, including when
 latest-release freshness is not guaranteed; it selects a matching installed
 toolchain or approved provider archive without remote release resolution.
 It does not resolve moving or named selectors such as `node-version: lts/*`
-or an action's implicit default, and it does not emit unsupported families (Java, Ruby,
-.NET, Bun), unsupported syntax, unmatched pnpm integrity pins or conflicting
+or an action's implicit default, and it does not emit unsupported families (.NET,
+Bun), unsupported syntax, unmatched pnpm integrity pins or conflicting
 declarations. Each skipped declaration becomes a `Runtime review:` comment in
 the generated configuration and an `environment.unresolved` item in
 `setup --preview --json`; the runner image's installed toolchain is used. See the
@@ -437,15 +454,15 @@ compatible and nothing is unresolved; otherwise it is `review_required`, while
 a `readiness:` line, and guided setup restates it before offering the first
 run, which is how unresolved items are confirmed.
 
-Choose a numeric runtime explicitly with `readyci setup --runtime node=24`
+Choose a numeric runtime explicitly with `readyci setup --candidate ID --runtime node=24`
 to replace a workflow's `lts/*` or other untranslated selector. Setup discloses
 this as a user-selected pin and preserves source compatibility constraints.
 Repeat `--runtime` for supported workflow declarations of `node`, `go`,
-`python`, or `pnpm`; values must be numeric versions or series. Numeric
+`python`, `java`, `ruby`, or `pnpm`. Values must be numeric versions or series. Numeric
 workflow requirements are intersected with the choice; a conflicting choice,
 an unused choice, unsupported action inputs and sequential runtime changes
 still stop setup. Preview first with `--preview --json`, then use the same flags
-with `--candidate ID --write-config` to save the selected workflow. Existing
+with `--write-config` to save the selected workflow. Existing
 configuration requires `--force` to regenerate it.
 
 Root Make targets retain their exact Makefile, while nested
@@ -458,8 +475,10 @@ environment only when the selected command runs `python`, `pytest`, `tox` or
 `nox` directly, and reports `dependency_preparation_unknown` when nothing in the
 check installs dependencies. Unknown projects stop before
 configuration writes or uploads. `readyci setup --print --detect=false` supplies
-an empty scaffold without an invented command. Node detection prefers declared
-test scripts and does not substitute a build or typecheck for tests.
+an empty scaffold without an invented command. Node detection accepts simple
+root scripts such as `node --test` or `vitest run`. For custom dispatch or
+workspace selection, preview reports `configuration_required`. Write the full
+test command in the check to preserve its scope.
 
 Ordinary `run`, `check`, and `affected` executions exclude project secrets unless `--request-secrets` is supplied; server scope and secret-release policy still apply, and automatic dependency preparation always excludes secrets. Human execution displays live test stdout/stderr; `--json` emits only the final result document and `--detach` does not watch. Project secrets are write-only in API/dashboard responses and are injected into the worker environment only for claimed runs in that project. Use `readyci login` for human CLI access; it prints the login URL and opens a browser when possible. Use `readyci login --no-browser` when you want to copy the URL into another browser on the same workstation, including WSL setups where the Windows browser can reach the WSL localhost callback. For SSH or remote terminals, use `readyci login --device`, then open the printed URL in your normal browser and type the printed code; device logins get a narrower credential that cannot create tokens or manage members, secrets or cache purges. Otherwise supply an explicit scoped token via `READYCI_API_TOKEN`. Use explicit scoped `READYCI_API_TOKEN` values for automation or AI coding agents.
 
@@ -470,18 +489,15 @@ already be draining and have no active leased runs. Drain and delete require an
 operator-authored `--reason`, for example
 `readyci admin workers delete --reason "retired host" WORKER_ID`.
 
-Agent token baseline:
+With agent credentials and a project configured, use the edit-loop session ID
+as the predecessor for final handoff.
 
 ```bash
-export READYCI_API_URL="https://api.example.com"
-export READYCI_PROJECT_ID="owner/repo"
-export READYCI_API_TOKEN="pfl_..."
-
 readyci auth status
 readyci agent setup
 readyci agent plan --json --intent edit-loop
-readyci verify --json --progress=status --intent edit-loop --idempotency-key "$TASK_ID"
-readyci verify --json --progress=status --intent final-handoff --idempotency-key "$TASK_ID"
+readyci verify --json --progress=status --intent edit-loop --task-id "$TASK_ID"
+readyci verify --json --progress=status --intent final-handoff --task-id "$TASK_ID" --predecessor "$SESSION_ID"
 readyci sessions watch --json "$SESSION_ID"
 readyci agent instructions doctor --json
 readyci runs latest --project "$READYCI_PROJECT_ID" --json

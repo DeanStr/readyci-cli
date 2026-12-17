@@ -77,3 +77,148 @@ func TestRuntimeProviderMetadataIsBoundedAndCloned(t *testing.T) {
 		t.Fatal("provider metadata mutablethroughclone")
 	}
 }
+
+func TestRuntimePreparationReportsIncompatibleRequirementsBeforeNetwork(t *testing.T) {
+	providers := []string{GoRuntimeProviderCapability(), RustRuntimeProviderCapability(), NodeRuntimeProviderCapability(), PnpmRuntimeProviderCapability()}
+	for _, tc := range []struct {
+		name         string
+		requirements map[string]string
+		want         string
+	}{
+		{"go", map[string]string{"go": "1.24.0"}, "no reviewed go archive"},
+		{"rust", map[string]string{"rust": "1.90.1"}, "no reviewed rust archive"},
+		{"pnpm", map[string]string{"pnpm": "12.3.5"}, "no reviewed pnpm archive"},
+		{"integrity", map[string]string{"pnpm": PnpmRuntimeCatalog()[0].Version + "+sha512." + strings.Repeat("0", 128)}, "no reviewed pnpm archive"},
+		{"mixed", map[string]string{"go": "1.27.2", "rust": "1.90.1"}, "no reviewed rust archive"},
+		{"missing node", map[string]string{"pnpm": "10"}, "requires a selected or installed Node.js"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ResolveRuntimePreparation(RunSpec{RuntimeRequirements: tc.requirements, NetworkMode: "none"}, nil, providers)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRuntimePreparationForPinnedLinuxJobs(t *testing.T) {
+	providers := []string{GoRuntimeProviderCapability(), RustRuntimeProviderCapability(), PnpmRuntimeProviderCapability()}
+	inventory := RuntimeInventory{"go": {"1.26.0"}, "rust": {"1.100.1"}, "cargo": {"1.100.1"}, "node": {"24.18.0"}, "pnpm": {"11.15.1"}}
+	for _, tc := range []struct {
+		name, tool, required, want, host string
+		artifacts                        int
+	}{
+		{"Go matrix", "go", ">=1.17 <1.25", "1.24.13", GoRuntimeDownloadHost, 1},
+		{"Go series", "go", "1.23.x", "1.23.12", GoRuntimeDownloadHost, 1},
+		{"Rust 1.88", "rust", "1.88.0", "1.88.0", RustRuntimeDownloadHost, 6},
+		{"Rust 1.90", "rust", "1.90.0", "1.90.0", RustRuntimeDownloadHost, 6},
+		{"pnpm integrity", "pnpm", "11.3.0+sha512.2c403d6594527287672b1f7056343a1f7c3634036a67ffabfcc2b3d7595d843768f8787148d1b57cf7956c90606bbd192857c363af19e96d2d0ec9ec5741d215", "11.3.0", PnpmRuntimeDownloadHost, 1},
+		{"pnpm 11", "pnpm", "11.20.0", "11.20.0", PnpmRuntimeDownloadHost, 1},
+		{"pnpm native", "pnpm", "12.3.4", "12.3.4", PnpmRuntimeDownloadHost, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := RunSpec{RuntimeRequirements: map[string]string{tc.tool: tc.required}, NetworkMode: "allowlist", NetworkAllowlist: []string{tc.host}}
+			if tc.tool == "rust" {
+				spec.RuntimeRequirements["cargo"] = "installed"
+			}
+			got, err := ResolveRuntimePreparation(spec, inventory, providers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Versions[tc.tool] != tc.want || len(got.Artifacts()) != tc.artifacts || tc.tool == "rust" && got.Versions["cargo"] != tc.want {
+				t.Fatalf("prepared %v with %d archives", got.Versions, len(got.Artifacts()))
+			}
+			spec.NetworkAllowlist = []string{"example.org"}
+			if _, err := ResolveRuntimePreparation(spec, inventory, providers); err == nil || !strings.Contains(err.Error(), tc.host) {
+				t.Fatalf("missing origin did not block %s: %v", tc.tool, err)
+			}
+		})
+	}
+}
+
+func TestGoBundleOfflineResolution(t *testing.T) {
+	providers := []string{GoSDKDisks()[0].Capability()}
+	first := GoRuntimeCatalog()[0]
+	spec := RunSpec{NetworkMode: "none", RuntimeRequirements: map[string]string{"go": first.Version}}
+	for _, mode := range []string{"none", "allowlist", "default"} {
+		spec.NetworkMode = mode
+		prep, err := ResolveRuntimePreparation(spec, nil, providers)
+		if err != nil || prep.GoSDKDiskSHA256() != GoSDKDisks()[0].SHA256 || prep.Versions["go"] != first.Version {
+			t.Fatalf("mode %s: %+v %v", mode, prep, err)
+		}
+	}
+	spec.NetworkMode = "none"
+	p, err := ResolveRuntimePreparation(spec, RuntimeInventory{"go": {first.Version}}, providers)
+	if err != nil || p.GoArchive != nil {
+		t.Fatalf("installed selection: %+v %v", p, err)
+	}
+	spec.RuntimeRequirements["go"] = "installed"
+	if _, err := ResolveRuntimePreparation(spec, nil, providers); err == nil {
+		t.Fatal("bundle presented as installed")
+	}
+	spec.RuntimeRequirements = map[string]string{"go": first.Version, "node": NodeRuntimeCatalog()[0].Version}
+	if _, err := ResolveRuntimePreparation(spec, nil, append(providers, NodeRuntimeProviderCapability())); err == nil || !strings.Contains(err.Error(), NodeRuntimeDownloadHost) {
+		t.Fatalf("unrelated egress was widened: %v", err)
+	}
+	for _, invalid := range [][]string{{"go_squashfs_v1:sha256:" + strings.Repeat("0", 64)}, {GoSDKDisks()[0].Capability(), GoRuntimeProviderCapability()}} {
+		if _, err := NormalizeRuntimeProviders(map[string][]string{DefaultImage: invalid}); err == nil {
+			t.Fatalf("accepted %v", invalid)
+		}
+	}
+}
+
+func TestGoSDKDiskCatalogMatchesAllApprovedReleases(t *testing.T) {
+	if err := ValidateGoSDKDisks(); err != nil {
+		t.Fatal(err)
+	}
+	if GoBundleCatalogDigest() == GoRuntimeCatalogDigest() {
+		t.Fatal("disk and download identities collide")
+	}
+	for _, a := range GoRuntimeCatalog() {
+		d, ok := GoSDKDiskForArchive(a.SHA256)
+		if !ok {
+			t.Fatalf("missing disk for Go %s", a.Version)
+		}
+		spec := RunSpec{NetworkMode: "none", RuntimeRequirements: map[string]string{"go": a.Version}}
+		p, err := ResolveRuntimePreparation(spec, nil, []string{d.Capability()})
+		if err != nil || p.GoSDKDiskSHA256() != d.SHA256 || p.GoArchive.SHA256 != a.SHA256 {
+			t.Fatalf("Go %s: %v, %v", a.Version, p, err)
+		}
+		if a.DiskSHA256 != "" {
+			t.Fatal("disk selection mutated the download catalog")
+		}
+	}
+}
+
+func TestGoSDKPartialAvailability(t *testing.T) {
+	disks := GoSDKDisks()
+	older, newer := disks[len(disks)-2], disks[len(disks)-1]
+	olderOnly := []string{older.Capability()}
+	both := []string{older.Capability(), newer.Capability()}
+	for _, values := range [][]string{olderOnly, both} {
+		if _, err := NormalizeRuntimeProviders(map[string][]string{DefaultImage: values}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, values := range [][]string{{older.Capability(), older.Capability()}, {older.Capability(), GoRuntimeProviderCapability()}, {newer.Capability() + "0"}} {
+		if _, err := NormalizeRuntimeProviders(map[string][]string{DefaultImage: values}); err == nil {
+			t.Fatalf("accepted %v", values)
+		}
+	}
+	catalog := GoRuntimeCatalog()
+	spec := RunSpec{NetworkMode: "default", RuntimeRequirements: map[string]string{"go": catalog[len(catalog)-1].Version}}
+	if _, err := ResolveRuntimePreparation(spec, nil, olderOnly); err == nil {
+		t.Fatal("unavailable exact SDK allowed despite missing disk")
+	}
+	spec.NetworkMode = "none"
+	spec.RuntimeRequirements["go"] = "1"
+	for _, test := range []struct {
+		providers []string
+		want      string
+	}{{olderOnly, older.SHA256}, {both, newer.SHA256}} {
+		p, err := ResolveRuntimePreparation(spec, nil, test.providers)
+		if err != nil || p.GoSDKDiskSHA256() != test.want {
+			t.Fatalf("selection: %v %v", p, err)
+		}
+	}
+}

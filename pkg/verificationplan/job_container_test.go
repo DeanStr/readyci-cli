@@ -1449,7 +1449,7 @@ func TestJobContainerKeepsTheStateACheckHasNatively(t *testing.T) {
         command: echo "last ` + show + `"
     post: echo "post ` + show + `"
 `,
-		// An exit in an entry ends the run's phases natively, so the command after it does not run.
+		// Exiting prepare skips the command and must fail even when the shell exits zero.
 		"exit in prepare": `    prepare:
       - cd packages/a && echo "prepare ` + show + `"
       - export FLAVOR=vanilla; if true; then exit 0; fi; echo "unreachable ` + show + `"
@@ -1598,6 +1598,9 @@ func TestJobContainerKeepsTheStateACheckHasNatively(t *testing.T) {
 						t.Fatal(err)
 					}
 					output, status := runCompiledJobContainerCheck(t, "version: 1\nimage: ubuntu-24.04-ci-docker\nchecks:\n  test:\n"+variant.fields+check, "test", workspace, home)
+					if name == "exit in prepare" && status != 70 {
+						t.Fatalf("%s exited %d, want setup failure 70: %s", variant.name, status, output)
+					}
 					lines := []string{"status dir= " + strconv.Itoa(status)}
 					for _, line := range strings.Split(output, "\n") {
 						if strings.Contains(line, " dir=") {

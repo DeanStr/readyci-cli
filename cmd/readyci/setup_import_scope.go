@@ -53,10 +53,6 @@ func selectedSetupImportScope(selected repoImportCandidate, candidates []repoImp
 	return scope
 }
 
-func setupImportedTemplateWithScope(root string, options setupOptions, projectID string, selected repoImportCandidate, candidates []repoImportCandidate) string {
-	return appendSetupImportScope(setupImportedTemplateForRoot(root, options, projectID, selected), selectedSetupImportScope(selected, candidates))
-}
-
 func appendSetupImportScope(template string, scope *setupImportScope) string {
 	if scope == nil {
 		return template

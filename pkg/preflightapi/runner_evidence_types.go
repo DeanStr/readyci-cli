@@ -93,6 +93,7 @@ func RunnerExecutionDigest(spec RunSpec) (string, error) {
 		return "", err
 	}
 	type execution struct {
+		GoSDKDiskSHA256         string            `json:"go_sdk_disk_sha256,omitempty"`
 		EnvironmentRequirements []string          `json:"environment_requirements,omitempty"`
 		RuntimeRequirements     map[string]string `json:"runtime_requirements,omitempty"`
 		RunID                   string            `json:"run_id"`
@@ -147,6 +148,7 @@ func RunnerExecutionDigest(spec RunSpec) (string, error) {
 	payload := execution{
 		EnvironmentRequirements: environmentRequirements,
 		RuntimeRequirements:     CloneRuntimeRequirements(spec.RuntimeRequirements),
+		GoSDKDiskSHA256:         spec.GoSDKDiskSHA256,
 		RunID:                   strings.TrimSpace(spec.RunID),
 		TeamID:                  strings.TrimSpace(spec.TeamID),
 		RunGroupID:              strings.TrimSpace(spec.RunGroupID),

@@ -10,7 +10,7 @@ import (
 
 func setupSupportedRuntimeAction(action string) bool {
 	switch action {
-	case "actions/setup-go", "actions/setup-node", "actions/setup-python", "actions/setup-java", "pnpm/action-setup":
+	case "actions/setup-go", "actions/setup-node", "actions/setup-python", "actions/setup-java", "ruby/setup-ruby", "pnpm/action-setup":
 		return true
 	default:
 		return false
@@ -30,12 +30,12 @@ func setupWorkflowRuntimeRequirements(root string, job repoWorkflowJobYAML, runt
 	if len(runtimePins) > 0 {
 		pins = runtimePins[0]
 	}
-	nodeSelections := 0
+	selections := map[string]int{}
 	for _, step := range job.Steps {
-		if name, _, _ := strings.Cut(step.Uses, "@"); name == "actions/setup-node" {
-			nodeSelections++
-		}
+		name, _, _ := strings.Cut(step.Uses, "@")
+		selections[name]++
 	}
+	selectors := map[string]string{}
 	var unresolved []setupUnresolvedItem
 	var notes, problems []string
 	for _, step := range job.Steps {
@@ -43,16 +43,12 @@ func setupWorkflowRuntimeRequirements(root string, job repoWorkflowJobYAML, runt
 		if !setupSupportedRuntimeAction(action) {
 			continue
 		}
-		dynamic := false
 		for key, value := range step.With {
 			if strings.Contains(fmt.Sprint(value), "${{") {
 				problems = append(problems, action+" input "+key+" is dynamic and requires explicit translation")
-				dynamic = true
 			}
 		}
-		if dynamic {
-			continue
-		}
+		// Saved imports still need selector diagnostics for unsupported actions.
 		runtime, versionKey, fileKey := "", "", ""
 		switch action {
 		case "actions/setup-go":
@@ -61,21 +57,32 @@ func setupWorkflowRuntimeRequirements(root string, job repoWorkflowJobYAML, runt
 			runtime, versionKey, fileKey = "node", "node-version", "node-version-file"
 		case "actions/setup-python":
 			runtime, versionKey, fileKey = "python", "python-version", "python-version-file"
+		case "ruby/setup-ruby":
+			runtime, versionKey = "ruby", "ruby-version"
 		case "actions/setup-java":
 			runtime, versionKey, fileKey = "java", "java-version", "java-version-file"
 		case "pnpm/action-setup":
 			runtime, versionKey = "pnpm", "version"
 		}
 		declaration, requirement, reason := setupWorkflowActionRuntime(root, runtime, versionKey, fileKey, step.With)
-		if reason != "" {
-			if runtime == "node" && nodeSelections > 1 {
-				problems = append(problems, "an untranslated Node selector combined with multiple setup-node steps requires explicit configuration; sequential runtime changes are not imported")
+		if selections[action] > 1 {
+			// A single user pin cannot reproduce sequential selections.
+			// Keep the discrepancy visible when re-reading an existing import.
+			if previous := selectors[action]; reason != "" || previous != "" && previous != requirement {
+				detail := "Multiple " + action + " steps require explicit configuration because sequential runtime changes cannot be imported."
+				problems = append(problems, detail)
+				unresolved = append(unresolved, setupUnresolvedItem{
+					Kind: setupUnresolvedSequentialRuntime, Subject: runtime, Source: action, Declared: declaration.Declared, Detail: detail,
+				})
 				continue
 			}
+			selectors[action] = requirement
+		}
+		if reason != "" {
 			if pins[runtime] == "" {
 				item := setupUnresolvedItem{
 					Kind: setupUnresolvedRuntimeDeclarationNotApplied, Subject: runtime, Source: action + " " + declaration.Source, Declared: declaration.Declared,
-					Detail: setupRuntimeNoteDetail(action+" "+declaration.Described, runtime, reason, "pin it with readyci setup --runtime "+runtime+"=VERSION"),
+					Detail: setupRuntimeNoteDetail(action+" "+declaration.Described, runtime, reason, "pin it with readyci setup --candidate ID --runtime "+runtime+"=VERSION"),
 				}
 				unresolved = append(unresolved, item)
 				continue
@@ -120,6 +127,15 @@ func setupWorkflowActionRuntime(root, runtime, versionKey, fileKey string, with 
 	version, ok := setupLiteralActionInput(with[versionKey])
 	if !ok {
 		return declaration, "", "the version is not a quoted static string"
+	}
+	if runtime == "ruby" && (version == "" || version == ".ruby-version") {
+		declaration = setupActionDeclaration{Source: ".ruby-version", Described: ".ruby-version"}
+		if version, ok = setupWorkflowRuntimeVersionFile(root, runtime, ".ruby-version"); !ok {
+			return declaration, "", "no single static Ruby version could be read from .ruby-version"
+		}
+	}
+	if runtime == "ruby" {
+		version = strings.TrimPrefix(version, "ruby-")
 	}
 	if version != "" {
 		declaration.Declared = version
@@ -170,7 +186,7 @@ func setupLiteralActionInput(value any) (string, bool) {
 func setupWorkflowRuntimeVersionFile(root, runtime, path string) (string, bool) {
 	allowed := map[string]map[string]bool{
 		"go": {"go.mod": true}, "node": {".nvmrc": true, ".node-version": true, "package.json": true},
-		"python": {".python-version": true}, "java": {".java-version": true}, "pnpm": {"package.json": true},
+		"ruby": {".ruby-version": true}, "python": {".python-version": true}, "java": {".java-version": true}, "pnpm": {"package.json": true},
 	}
 	if !allowed[runtime][path] {
 		return "", false
@@ -178,6 +194,10 @@ func setupWorkflowRuntimeVersionFile(root, runtime, path string) (string, bool) 
 	data, ok := setupReadRepositoryFile(root, path)
 	if !ok {
 		return "", false
+	}
+	if path == ".ruby-version" {
+		value := strings.TrimSpace(string(data))
+		return value, value != "" && !strings.ContainsAny(value, "\r\n")
 	}
 	if path == "package.json" {
 		var pkg struct {

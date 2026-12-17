@@ -82,8 +82,8 @@ func TestWorkflowMatrixPinnedOverlayCohort(t *testing.T) {
 			writeFileForRepoMapTest(t, filepath.Join(repo, filepath.FromSlash(fixture.SourcePath)), string(data))
 			candidates := setupImportCandidates(repo, "github-actions")
 			parent := "github-actions:" + fixture.SourcePath + ":test"
-			if selection := automaticSetupSelection(candidates); selection.Imported != nil || selection.Reason == "" || !setupSelectionReportsCandidate(selection, parent) {
-				t.Fatalf("authentic workflow silently became an automatic selected scope: %+v", selection)
+			if _, err := selectSetupImport(parent, candidates); err == nil {
+				t.Fatal("aggregate job is selectable")
 			}
 			children, parents := 0, 0
 			seen := map[string]bool{}

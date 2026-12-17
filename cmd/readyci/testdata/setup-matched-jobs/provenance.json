@@ -48,8 +48,7 @@
     ],
     "sealed_policy_sha256": "a24d5a125b133f21daf29dabe545060b22ee2be95ab916933aed68f4bee41a6a",
     "native_proof_sha256": "7a858084d987149daa51422d38764bddbb8a97ca426bd6cc06f735b55dd3e8c3",
-    "test_step": "step-3",
-    "detected_test_entrypoint": true
+    "test_step": "step-3"
   },
   {
     "name": "cli--cli",
@@ -99,8 +98,7 @@
         "sha256": "44e035ee06267032b212da39aa815844ffae8a83e5424429a36f97d8e615ae08",
         "source_url": "https://raw.githubusercontent.com/cli/cli/fa92838bef95fe4a29c1587693885d5e9bdb6cf1/go.mod"
       }
-    ],
-    "detected_test_entrypoint": true
+    ]
   },
   {
     "name": "vuejs--core",
@@ -146,7 +144,6 @@
         "source_url": "https://raw.githubusercontent.com/vuejs/core/bf5f0dd877dd3c23ce85c2cbc1dd771567e84c8c/.node-version"
       }
     ],
-    "detected_test_entrypoint": false,
-    "selection_note": "Explicit reviewed selection is required: the static test-entrypoint heuristic does not classify this custom test-unit script. The exact whole selected job is retained and its tests completed in both native lanes."
+    "selection_note": "The explicitly selected job retains the custom test-unit script. Its tests completed in both native lanes."
   }
 ]

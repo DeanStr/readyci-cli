@@ -37,6 +37,7 @@ type checkRunPlan struct {
 	LiteralRunOptions     *preflightapi.LiteralRunOptions
 	SourcePolicy          *syncbundle.SourcePolicyBinding
 	DependencyWarmTargets []string
+	UsesWarmNetwork       bool
 	SkipWarm              bool
 	RetryProvided         bool
 	Name                  string
@@ -53,6 +54,7 @@ type checkRunPlan struct {
 }
 
 type checkExecutionOptions struct {
+	Preview        func(checkDryRunReport)
 	APIURL         string
 	APIToken       string
 	DryRun         bool

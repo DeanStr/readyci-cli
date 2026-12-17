@@ -26,6 +26,19 @@ func ValidateDependencySourceScope(warm, target CheckPlan) error {
 	return nil
 }
 
+// WarmNetworkPolicy keeps manual and automatic preparation on the same
+// explicit profile. An empty override would inherit the installer's hosts.
+func WarmNetworkPolicy(cfg config.ProjectConfig) (string, string, error) {
+	mode := strings.TrimSpace(cfg.Network.WarmMode)
+	if mode == "" {
+		return "", "", fmt.Errorf("dependency warming requires an explicit network.warm_mode; use allowlist with network.warm_allowlist on public deployments, or default only on local/private deployments")
+	}
+	if mode == "allowlist" && len(cfg.Network.WarmAllowlist) == 0 {
+		return "", "", fmt.Errorf("network.warm_mode=allowlist requires network.warm_allowlist")
+	}
+	return mode, strings.Join(cfg.Network.WarmAllowlist, ","), nil
+}
+
 // DependencyWarmPlansForChecks resolves each consumer's installer from trusted
 // configuration. Callers cannot substitute a warm command, source scope or SDK.
 func DependencyWarmPlansForChecks(cfg config.ProjectConfig, targets []CheckPlan, options ResolveOptions) ([]CheckPlan, error) {
@@ -43,12 +56,12 @@ func DependencyWarmPlansForChecks(cfg config.ProjectConfig, targets []CheckPlan,
 	if len(groups) == 0 {
 		return nil, nil
 	}
-	mode := strings.TrimSpace(cfg.Network.WarmMode)
-	if mode == "" {
-		return nil, fmt.Errorf("dependency warming requires an explicit network.warm_mode")
+	mode, hosts, err := WarmNetworkPolicy(cfg)
+	if err != nil {
+		return nil, err
 	}
 	options.NetworkMode = mode
-	options.NetworkAllowlist = strings.Join(cfg.Network.WarmAllowlist, ",")
+	options.NetworkAllowlist = hosts
 	names := make([]string, 0, len(groups))
 	for name := range groups {
 		names = append(names, name)

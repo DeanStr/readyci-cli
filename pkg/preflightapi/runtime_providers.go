@@ -9,6 +9,9 @@ import (
 	"strings"
 )
 
+// RuntimeDownloadDenial precedes the provider host in worker capability reasons.
+const RuntimeDownloadDenial = "approved SDK preparation needs existing network policy to allow "
+
 const GoArchiveRuntimeProvider = "go_archive_v1"
 const GoRuntimeDownloadHost = "dl.google.com"
 
@@ -17,18 +20,27 @@ const GoRuntimeDownloadHost = "dl.google.com"
 // The approved archives live in runtime_catalog.json; Go entries come from
 // https://go.dev/dl/?mode=json and its signed dl.google.com archives.
 type RuntimeArchive struct {
-	Version   string `json:"version"`
-	OS        string `json:"os"`
-	Arch      string `json:"arch"`
-	URL       string `json:"url"`
-	SHA256    string `json:"sha256"`
-	SizeBytes int64  `json:"size_bytes"`
-	Runtime   string `json:"runtime,omitempty"`
-	SHA512    string `json:"sha512,omitempty"`
+	// DiskSHA256 identifies the selected read-only SDK. Only set during resolution.
+	DiskSHA256 string `json:"disk_sha256,omitempty"`
+	Version    string `json:"version"`
+	OS         string `json:"os"`
+	Arch       string `json:"arch"`
+	URL        string `json:"url"`
+	SHA256     string `json:"sha256"`
+	SizeBytes  int64  `json:"size_bytes"`
+	Runtime    string `json:"runtime,omitempty"`
+	SHA512     string `json:"sha512,omitempty"`
 }
 
 func GoRuntimeProviderCapability() string {
 	return GoArchiveRuntimeProvider + ":sha256:" + GoRuntimeCatalogDigest()
+}
+
+func (p RuntimePreparation) GoSDKDiskSHA256() string {
+	if p.GoArchive != nil {
+		return p.GoArchive.DiskSHA256
+	}
+	return ""
 }
 
 func GoRuntimeCatalog() []RuntimeArchive {
@@ -100,6 +112,9 @@ func NormalizeRuntimeProviders(providers map[string][]string) (map[string][]stri
 			return nil, fmt.Errorf("invalid runtime provider image")
 		}
 		known := map[string]bool{GoRuntimeProviderCapability(): true, NodeRuntimeProviderCapability(): true, PnpmRuntimeProviderCapability(): true, RustRuntimeProviderCapability(): true}
+		for _, d := range goSDKDisks {
+			known[d.Capability()] = true
+		}
 		if len(values) == 0 || len(values) > len(known) {
 			return nil, fmt.Errorf("invalid runtime providers for image %s", image)
 		}
@@ -109,6 +124,9 @@ func NormalizeRuntimeProviders(providers map[string][]string) (map[string][]stri
 				return nil, fmt.Errorf("unsupported runtime provider %q", provider)
 			}
 			seen[provider] = true
+		}
+		if seen[GoRuntimeProviderCapability()] && hasGoDisk(values) {
+			return nil, fmt.Errorf("multiple Go archive sources for image %s", image)
 		}
 		result[image] = append([]string(nil), values...)
 		sort.Strings(result[image])
@@ -143,6 +161,9 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	// A broader allowlist cannot fix an unsatisfiable version, integrity pin
+	// or Node prerequisite. Resolve them all before suggesting a policy change.
+	var networkErr error
 	for _, name := range names {
 		requirement := requirements[name]
 		if name == "rust" || name == "cargo" {
@@ -158,6 +179,7 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 		}
 		var capability, origin, catalogDigest string
 		var catalog []RuntimeArchive
+		bundled := name == "go" && hasGoDisk(providers)
 		switch name {
 		case "go":
 			capability, origin, catalogDigest, catalog = GoRuntimeProviderCapability(), GoRuntimeDownloadHost, GoRuntimeCatalogDigest(), GoRuntimeCatalog()
@@ -168,32 +190,54 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 		default:
 			return RuntimePreparation{}, err
 		}
-		if !runtimeProviderPresent(providers, capability) {
+		if !bundled && !runtimeProviderPresent(providers, capability) {
 			return RuntimePreparation{}, fmt.Errorf("runtime %s requires %s; selected image has no matching installed toolchain or approved %s archive provider", name, requirement, name)
 		}
-		if !RuntimePreparationHostAllowed(spec, origin) {
-			return RuntimePreparation{}, fmt.Errorf("runtime %s requires %s; approved SDK preparation needs existing network policy to allow %s", name, requirement, origin)
+		if !bundled && networkErr == nil && !RuntimePreparationHostAllowed(spec, origin) {
+			networkErr = fmt.Errorf("runtime %s requires %s; "+RuntimeDownloadDenial+"%s", name, requirement, origin)
+		}
+		// Sorted requirements resolve Node before pnpm. With no Node
+		// selection, the launcher uses the image default.
+		if name == "pnpm" && result.Versions["node"] == "" && len(inventory["node"]) > 0 {
+			result.Versions["node"] = inventory["node"][0]
 		}
 		var chosen *RuntimeArchive
-		_, requiredDigest, pinned := PackageManagerIntegrityRequirement(requirement)
+		var prerequisiteErr error
 		for _, artifact := range catalog {
-			if artifact.Runtime != "" && artifact.Runtime != name || pinned && artifact.SHA512 != requiredDigest {
+			if !artifact.matchesRuntime(name, requirement) {
 				continue
 			}
-			if RuntimeVersionSatisfies(artifact.Version, requirement) {
-				candidate, _ := parseRuntimeVersion(artifact.Version)
-				if chosen != nil {
-					current, _ := parseRuntimeVersion(chosen.Version)
-					if compareRuntimeVersions(candidate, current) <= 0 {
-						continue
-					}
+			if bundled {
+				disk, ok := GoSDKDiskForArchive(artifact.SHA256)
+				if !ok || !runtimeProviderPresent(providers, disk.Capability()) {
+					continue
 				}
-				selected := artifact
-				chosen = &selected
-				result.Versions[name] = artifact.Version
+				artifact.DiskSHA256 = disk.SHA256
 			}
+			if name == "pnpm" {
+				if err := checkPnpmArchiveNode(artifact.Version, result.Versions["node"]); err != nil {
+					prerequisiteErr = err
+					continue
+				}
+			}
+			candidate, _ := parseRuntimeVersion(artifact.Version)
+			if chosen != nil {
+				current, _ := parseRuntimeVersion(chosen.Version)
+				if compareRuntimeVersions(candidate, current) <= 0 {
+					continue
+				}
+			}
+			selected := artifact
+			chosen = &selected
+			result.Versions[name] = artifact.Version
 		}
 		if chosen == nil {
+			if prerequisiteErr != nil {
+				return RuntimePreparation{}, prerequisiteErr
+			}
+			if bundled {
+				return RuntimePreparation{}, fmt.Errorf("no available approved Go SDK disk satisfies %s", requirement)
+			}
 			return RuntimePreparation{}, fmt.Errorf("runtime %s requires %s; no reviewed %s archive in catalog %s satisfies its version and integrity", name, requirement, name, catalogDigest)
 		}
 		switch name {
@@ -214,19 +258,47 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 	if err := resolveRustToolchain(spec, requirements, inventory, providers, &result); err != nil {
 		return RuntimePreparation{}, err
 	}
-	if result.PnpmArchive != nil {
-		nodeRequirement := ">=18"
-		if strings.HasPrefix(result.PnpmArchive.Version, "10.") {
-			nodeRequirement = ">=18.12"
-		}
-		if result.Versions["node"] == "" && len(inventory["node"]) > 0 {
-			result.Versions["node"] = inventory["node"][0]
-		}
-		if !RuntimeVersionSatisfies(result.Versions["node"], nodeRequirement) {
-			return RuntimePreparation{}, fmt.Errorf("approved pnpm %s preparation requires a selected or installed Node.js version %s", result.PnpmArchive.Version, nodeRequirement)
-		}
+	if networkErr != nil {
+		return RuntimePreparation{}, networkErr
 	}
 	return result, nil
+}
+
+func (a RuntimeArchive) matchesRuntime(name, requirement string) bool {
+	if a.Runtime != "" && a.Runtime != name {
+		return false
+	}
+	if version, digest, pinned := PackageManagerIntegrityRequirement(requirement); pinned {
+		return a.Version == version && a.SHA512 == digest
+	}
+	return RuntimeVersionSatisfies(a.Version, requirement)
+}
+
+func pnpmNodeRequirement(version string) string {
+	// pnpm 11 runs as JavaScript. Version 12 uses its native companion
+	// and only needs Node for the launcher.
+	major, _, _ := strings.Cut(version, ".")
+	switch major {
+	case "10":
+		return ">=18.12"
+	case "11":
+		return ">=22.13"
+	case "12":
+		return ">=18"
+	default:
+		return ""
+	}
+}
+
+func checkPnpmArchiveNode(version, node string) error {
+	required := pnpmNodeRequirement(version)
+	if required == "" {
+		return fmt.Errorf("unrecognized pnpm archive version %s", version)
+	}
+	if !RuntimeVersionSatisfies(node, required) {
+		return fmt.Errorf("approved pnpm %s preparation requires a selected or installed Node.js version %s", version, required)
+	}
+	return nil
 }
 
 func runtimeProviderPresent(providers []string, required string) bool {

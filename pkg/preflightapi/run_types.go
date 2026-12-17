@@ -525,17 +525,19 @@ type RunSpec struct {
 	// records which secrets that set covers: SecretReleaseAll or
 	// SecretReleaseApprovalFree. The control plane sets both when a worker
 	// claim is finalized, never at run creation.
-	SecretRevisionDigest string            `json:"secret_revision_digest,omitempty"`
-	SecretRelease        string            `json:"secret_release,omitempty"`
-	Git                  GitInfo           `json:"git,omitempty"`
-	ClaimToken           string            `json:"claim_token,omitempty"`
-	LeaseExpiresAt       *time.Time        `json:"lease_expires_at,omitempty"`
-	WorkerReleaseState   string            `json:"worker_release_state,omitempty"`
-	WorkerReleaseDigest  string            `json:"worker_release_digest,omitempty"`
-	CacheLaneID          string            `json:"cache_lane_id,omitempty"`
-	CacheLaneIndex       *int              `json:"cache_lane_index,omitempty"`
-	CacheLaneSizeBytes   int64             `json:"cache_lane_size_bytes,omitempty"`
-	SecretEnv            map[string]string `json:"secret_env,omitempty"`
+	SecretRevisionDigest string  `json:"secret_revision_digest,omitempty"`
+	SecretRelease        string  `json:"secret_release,omitempty"`
+	Git                  GitInfo `json:"git,omitempty"`
+	// GoSDKDiskSHA256 is selected by the server at claim time.
+	GoSDKDiskSHA256     string            `json:"go_sdk_disk_sha256,omitempty"`
+	ClaimToken          string            `json:"claim_token,omitempty"`
+	LeaseExpiresAt      *time.Time        `json:"lease_expires_at,omitempty"`
+	WorkerReleaseState  string            `json:"worker_release_state,omitempty"`
+	WorkerReleaseDigest string            `json:"worker_release_digest,omitempty"`
+	CacheLaneID         string            `json:"cache_lane_id,omitempty"`
+	CacheLaneIndex      *int              `json:"cache_lane_index,omitempty"`
+	CacheLaneSizeBytes  int64             `json:"cache_lane_size_bytes,omitempty"`
+	SecretEnv           map[string]string `json:"secret_env,omitempty"`
 }
 
 // ProjectSettings is a project's server-owned configuration. AvailableRegions

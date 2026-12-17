@@ -41,7 +41,10 @@ func TestSetupWorkflowContinueOnErrorIsEvaluatedPerMatrixVariant(t *testing.T) {
 			if !strings.Contains(strings.Join(experimental.Unsupported, ";"), "continue-on-error") {
 				t.Fatalf("failure-tolerant variant was imported without review: %+v", experimental)
 			}
-			template := setupImportedTemplateWithScope(repo, setupOptions{Profile: "remote-ci"}, "fixture", *stable, setupImportCandidates(repo, "github-actions"))
+			template, err := explicitTestTemplate(repo, stable.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			cfg, err := config.ParseProjectConfig([]byte(template), "variant")
 			if err != nil || cfg.Checks["test"].RuntimeRequirements["go"] == "" {
 				t.Fatalf("stable variant did not import: %v\n%s", err, template)

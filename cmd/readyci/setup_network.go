@@ -98,22 +98,18 @@ func applySetupNetworkPolicy(template string, options setupOptions) (string, err
 	return out.String() + suffix, nil
 }
 
-func setupNetworkNextFlags(environment *setupEnvironmentReport) string {
-	if environment == nil || environment.NetworkReview == nil || len(environment.NetworkReview.ExplicitAllowlist) == 0 {
-		return ""
-	}
-	return " --network-allowlist " + shellQuoteArg(strings.Join(environment.NetworkReview.ExplicitAllowlist, ","))
-}
-
-func describeSetupNetwork(options setupOptions, cfg config.ProjectConfig, report *setupReport, commands []string) *setupNetworkReview {
+func describeSetupNetwork(root string, options setupOptions, cfg config.ProjectConfig, report *setupReport, commands []string) *setupNetworkReview {
 	policySource := "configuration"
-	if report.ProposedConfig != "" || report.configGenerated {
+	if report.ProposedConfig != "" {
 		policySource = "inferred_dependency_hosts"
+		if options.Profile == "strict" {
+			policySource = "strict_profile"
+		}
 	}
 	review := &setupNetworkReview{PolicySource: policySource, Scope: "entire_check_including_preparation_and_steps", TestEndpointStatus: "not_verified"}
 	var runtimes []string
 	for _, command := range commands {
-		for _, runtime := range setupCommandRuntimes(".", command) {
+		for _, runtime := range setupCommandRuntimes(root, command) {
 			runtimes = appendUniqueString(runtimes, runtime)
 		}
 	}
@@ -122,7 +118,7 @@ func describeSetupNetwork(options setupOptions, cfg config.ProjectConfig, report
 			runtimes = appendUniqueString(runtimes, runtime)
 		}
 	}
-	review.InferredDependencyAllowlist = detectedDependencyHosts(".", []detectedCheck{{Runtimes: runtimes, Command: strings.Join(commands, "\n")}})
+	review.InferredDependencyAllowlist = detectedDependencyHosts(root, []detectedCheck{{Runtimes: runtimes, Command: strings.Join(commands, "\n")}})
 	if len(options.NetworkAllowlist) > 0 {
 		review.PolicySource = "explicit_setup_override"
 		review.ExplicitAllowlist = append([]string(nil), options.NetworkAllowlist...)

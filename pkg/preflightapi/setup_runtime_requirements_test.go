@@ -36,7 +36,7 @@ func TestSetupRuntimeRequirementPreservesActionComparatorSemantics(t *testing.T)
 }
 
 func TestSetupRuntimeRequirementRejectsUnsupportedSyntaxWithFamily(t *testing.T) {
-	for _, runtime := range []string{"node", "go", "python", "pnpm"} {
+	for _, runtime := range []string{"node", "go", "python", "pnpm", "ruby"} {
 		for _, input := range []string{
 			"", "*", "latest", "lts/*", "stable", "installed",
 			"3.14t", "3.15-dev", "pypy3.10", "PyPy",

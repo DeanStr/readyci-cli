@@ -645,3 +645,112 @@ func TestPrepareEntriesLogAsSteps(t *testing.T) {
 		t.Fatalf("stdout=%q, want each entry under its own step up to the failure:\n%q", got, want)
 	}
 }
+
+func TestPrepareMustReachCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name, prepare string
+		want          int
+		steps         bool
+	}{
+		{"jsoup compile exits successfully", "result=0; true || result=$?; exit \"$result\"", 70, false},
+		{"early exit before steps", "exit 0", 70, true},
+		{"exec replaces shell", "exec true", 70, false},
+		{"prepare failure", "exit 23", 23, false},
+		{"return to caller", "return 0", 0, false},
+		{"exit in child", "(exit 0)", 0, true},
+		{"normal completion", "export PREPARED=yes; set -C; trap 'echo own-trap' EXIT", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := RunSpec{PrepareCommands: []string{tc.prepare}, Command: "echo reached-tests; exit 0", AlwaysCommands: []string{"echo reached-cleanup"}}
+			if tc.steps {
+				spec.Steps = []preflightapi.RunStepSpec{{Name: "test", Command: spec.Command}}
+				spec.Command = ""
+			}
+			script, err := CommandForRunSpec(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("bash", "-c", script)
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil {
+				t.Fatal(err)
+			}
+			output := string(out)
+			if cmd.ProcessState.ExitCode() != tc.want || strings.Contains(output, "reached-tests") != (tc.want == 0) || !strings.Contains(output, "reached-cleanup") {
+				t.Fatalf("status=%d, want %d, output=%q", cmd.ProcessState.ExitCode(), tc.want, output)
+			}
+			if tc.want == 70 && (!strings.Contains(output, "prepare ended before the check command") || !strings.Contains(output, "READYCI_FAILURE:70")) {
+				t.Fatalf("missing prepare failure: %q", output)
+			}
+		})
+	}
+}
+
+func TestPrepareMarkerUnavailable(t *testing.T) {
+	script, err := CommandForRunSpec(RunSpec{PrepareCommands: []string{"echo unexpected-prepare"}, Command: "echo unexpected-test", AlwaysCommands: []string{"echo reached-cleanup"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := ShellQuoteArg(filepath.Join(t.TempDir(), "absent"))
+	cmd := exec.Command("bash", "-c", strings.ReplaceAll(script, "/tmp/.readyci-prepare.", missing+"/.readyci-prepare."))
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 70 || !strings.Contains(string(out), "could not create prepare marker") || strings.Contains(string(out), "unexpected-") || !strings.Contains(string(out), "reached-cleanup") {
+		t.Fatalf("err=%v, output=%q", err, out)
+	}
+}
+
+func TestPrepareSurvivesTemporaryCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	cleanup := "rm -f -- " + ShellQuoteArg(tmp) + "/*"
+	removeMarker := "rm -f -- " + ShellQuoteArg(tmp) + "/.readyci-prepare.*"
+	for _, spec := range []RunSpec{
+		{PrepareCommands: []string{cleanup}, Command: "true"},
+		{PrepareCommands: []string{cleanup}, Command: cleanup},
+		{PrepareCommands: []string{"true"}, Command: removeMarker},
+		{PrepareCommands: []string{"true"}, Command: "true", PostCommands: []string{removeMarker}},
+	} {
+		script, err := CommandForRunSpec(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script = strings.ReplaceAll(script, "/tmp/.readyci-prepare.", ShellQuoteArg(tmp)+"/.readyci-prepare.")
+		if output, err := exec.Command("bash", "-c", script).CombinedOutput(); err != nil {
+			t.Errorf("%v: %s", err, output)
+		}
+	}
+}
+
+func TestPreparePreservesAuthoredDescriptors(t *testing.T) {
+	const setup = "exec 9>trace.log 10>&9 19>&10; printf prepare >&10"
+	for _, prepare := range []string{setup, ". ./setup.sh"} {
+		script, err := CommandForRunSpec(RunSpec{
+			PrepareCommands: []string{prepare},
+			Command:         "printf command >&19",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Dir = t.TempDir()
+		if err := os.WriteFile(filepath.Join(cmd.Dir, "setup.sh"), []byte(setup), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, runErr := cmd.CombinedOutput()
+		trace, err := os.ReadFile(filepath.Join(cmd.Dir, "trace.log"))
+		if err != nil || runErr != nil || string(trace) != "preparecommand" {
+			t.Fatalf("run error %v, trace %q (%v), output %s", runErr, trace, err, out)
+		}
+	}
+}
+
+func TestPrepareWithRestrictedPath(t *testing.T) {
+	script, err := CommandForRunSpec(RunSpec{PrepareCommands: []string{"export ready=yes"}, Command: `test "$ready" = yes && test "$PATH" = /nonexistent`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = []string{"PATH=/nonexistent"}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("%v: %s", err, output)
+	}
+}

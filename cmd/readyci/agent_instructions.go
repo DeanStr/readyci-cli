@@ -85,14 +85,22 @@ func agentSetupCommand(args []string) error {
 		return err
 	}
 	report := buildAgentInstructionsDoctorReport(*agentsFile)
-	printAgentInstructionsDoctorReport(report)
 	if report.Status == "fail" {
+		printAgentInstructionsDoctorReport(report)
 		return exitCodeError{code: cliExitUsageOrConfig}
 	}
-	fmt.Println("next:")
-	fmt.Println("  1. Set READYCI_API_URL, READYCI_PROJECT_ID, and READYCI_API_TOKEN in your agent environment.")
-	fmt.Println("  2. Commit the installed Ready CI skill files.")
-	fmt.Println("  3. Ask your agent to run: readyci verify --json --progress=status --intent edit-loop")
+	fmt.Println("Ready CI agent instructions installed.")
+	if strings.TrimSpace(os.Getenv("READYCI_API_TOKEN")) == "" {
+		fmt.Println("Give your agent a scoped READYCI_API_TOKEN through its secret environment.")
+	}
+	if !report.hasProject && strings.TrimSpace(os.Getenv("READYCI_PROJECT_ID")) == "" {
+		fmt.Println("Set READYCI_PROJECT_ID in the agent environment to select the project.")
+	}
+	if report.configured {
+		fmt.Println(`Ask your agent "Use readyci-verify to verify my changes."`)
+	} else {
+		fmt.Println(`Ask your agent "Set up Ready CI with readyci-verify and run this repository's tests."`)
+	}
 	return nil
 }
 
@@ -153,18 +161,33 @@ func writeReadyCICursorSkill() error {
 	return writeReadyCISkill(readyCICursorSkillPath())
 }
 
+type skillFile struct{ path, text string }
+
+func skillReferences() []skillFile {
+	return []skillFile{
+		{"references/setup.md", readyCISetupReference},
+		{"references/advanced.md", readyCIAdvancedReference},
+	}
+}
+
 func writeReadyCISkill(path string) error {
-	destination, err := instructionWritePath(path)
-	if err != nil {
-		return cliConfigError(err.Error(), err)
+	files := append([]skillFile{{"SKILL.md", readyCIAgentSkill()}}, skillReferences()...)
+	for i, file := range files {
+		destination, err := instructionWritePath(filepath.Join(filepath.Dir(path), file.path))
+		if err != nil {
+			return cliConfigError(err.Error(), err)
+		}
+		files[i].path = destination
 	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return err
+	for _, file := range files {
+		if err := os.MkdirAll(filepath.Dir(file.path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(file.path, []byte(file.text), 0o644); err != nil {
+			return err
+		}
 	}
-	if err := os.WriteFile(destination, []byte(readyCIAgentSkill()), 0o644); err != nil {
-		return err
-	}
-	fmt.Printf("wrote %s\n", path)
+	fmt.Printf("wrote %s and references\n", path)
 	return nil
 }
 

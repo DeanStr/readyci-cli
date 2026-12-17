@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 )
@@ -19,32 +20,70 @@ const setupRuntimeDeclarationLimit = 1 << 20
 
 var setupRuntimeValuePattern = regexp.MustCompile(`^[A-Za-z0-9.,!+_~^<>=|*/ @-]+$`)
 
-// Read declarations, never execute repository setup code or resolve moving
-// aliases against the local machine. setupDeclaredRuntimeRequirements applies
-// the selected command scope and converts declarations into sealed constraints.
-func setupRuntimeRequirements(root string, commands []string, selectedRuntimes ...string) ([]setupRuntimeRequirement, []string) {
-	return setupRuntimeRequirementsForSelection(root, commands, nil, selectedRuntimes...)
+// Keep the declaration origins, selected tools and package settings from
+// the same pass over the check's command graph.
+type setupRuntimeInspection struct {
+	yarnLinkDirectories  []string
+	yarnWorkspaces       map[string]bool
+	npmWorkspaces        []string
+	pnpmInstallManifests []string
+	pnpmCatalogs         map[string]setupPnpmCatalogs
+	npmPeerProjects      []string
+	npmDevPolicy         setupNpmDevPolicy
+	npmIgnoreScripts     bool
+	npmScriptsOverride   bool
+	skipDevHooks         bool
+	localInstallTargets  []string
+	yarnInstallManifests []string
+	pnpmRequirement      string
+	workspaceFiles       []string
+	yarnRequirement      string
+	lockOverride         bool
+	hookOverride         bool
+	uninspectableInputs  []string
+	active               map[string]bool
+	declarations         []setupRuntimeRequirement
+	packageConfigs       []string
+	yarnConfigDirs       [][]string
+	yarnConfigOverride   bool
+	individualLocks      bool
+	sourcePaths          []string
 }
 
-func setupRuntimeRequirementsForSelection(root string, commands []string, selected map[string]string, selectedRuntimes ...string) ([]setupRuntimeRequirement, []string) {
+type setupPackageManifest struct {
+	nodePackageManagers
+	Engines map[string]string `json:"engines"`
+}
+
+func setupRuntimeRequirements(root string, commands []string, selectedRuntimes ...string) ([]setupRuntimeRequirement, []string) {
+	var inspection setupRuntimeInspection
+	warnings := inspection.inspect(root, commands, nil, selectedRuntimes...)
+	return inspection.declarations, warnings
+}
+
+func (inspection *setupRuntimeInspection) inspect(root string, commands []string, selected map[string]string, selectedRuntimes ...string) []string {
 	active := map[string]bool{}
+	inspection.active = active
+	inspection.yarnRequirement = selected["yarn"]
+	inspection.pnpmRequirement = selected["pnpm"]
 	for runtime := range selected {
 		active[runtime] = true
 	}
 	for _, runtime := range selectedRuntimes {
 		active[runtime] = true
 	}
-	for runtime := range active {
-		if runtime == "npm" || runtime == "pnpm" || runtime == "yarn" {
-			active["node"] = true
-		}
+	scopes, warnings := inspection.declarationScopes(root, commands, active)
+	if inspection.hookOverride {
+		warnings = append(warnings, "pnpm uses a custom hook file. Confirm the selected pnpmfile and its dependencies are included in the upload.")
+	}
+	if inspection.lockOverride {
+		warnings = append(warnings, "pnpm overrides lockfile selection. Confirm the selected lockfiles are included in the upload.")
 	}
 	workspace, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, []string{"runtime declarations could not be inspected within the repository"}
+		return []string{"runtime declarations could not be inspected within the repository"}
 	}
 	defer workspace.Close()
-	scopes, warnings := setupRuntimeDeclarationScopes(root, commands, active)
 	var requirements []setupRuntimeRequirement
 	seen := map[setupRuntimeRequirement]bool{}
 	add := func(runtime, value, source string) {
@@ -64,6 +103,18 @@ func setupRuntimeRequirementsForSelection(root string, commands []string, select
 	}
 	for _, scope := range scopes {
 		directory := scope.directory
+		// A pnpm workspace can have no root package. Its boundary still
+		// stops both package lookup and inheritance of manager pins.
+		packageRoot := "."
+		pnpmWorkspace := false
+		if scope.runtimes["pnpm"] {
+			if scope.ignoreWorkspace {
+				packageRoot = filepath.Clean(directory)
+			} else if file, err := setupRuntimeDeclarationPath(workspace, directory, "pnpm-workspace.yaml"); err == nil || !os.IsNotExist(err) {
+				packageRoot = filepath.Dir(file)
+				pnpmWorkspace = true
+			}
+		}
 		sources := map[string]string{}
 		readAt := func(directory, name string, nearest bool) ([]byte, bool) {
 			// Version-manager files supply defaults. An explicit configured or
@@ -76,12 +127,27 @@ func setupRuntimeRequirementsForSelection(root string, commands []string, select
 			if !scope.runtimes[family] {
 				return nil, false
 			}
-			path := filepath.Join(directory, name)
-			var err error
-			if nearest {
-				path, err = setupRuntimeDeclarationPath(workspace, directory, name)
-			} else {
-				_, err = workspace.Lstat(path)
+			names, limit := []string{name}, "."
+			if name == "package.json" && scope.runtimes["pnpm"] {
+				names, limit = setupPnpmManifestNames, packageRoot
+			}
+			if !nearest {
+				limit = filepath.Clean(directory)
+			}
+			path, err := setupDeclarationWithin(workspace, directory, limit, names...)
+			// Compare every candidate consulted, including missing manifests
+			// that could take precedence in the Git index.
+			for dir := filepath.Clean(directory); filepath.IsLocal(dir); dir = filepath.Dir(dir) {
+				for _, candidate := range names {
+					file := filepath.Join(dir, candidate)
+					inspection.sourcePaths = appendUniqueString(inspection.sourcePaths, filepath.ToSlash(file))
+					if file == path && !os.IsNotExist(err) {
+						break
+					}
+				}
+				if dir == filepath.Dir(path) || dir == "." {
+					break
+				}
 			}
 			if err != nil {
 				if !os.IsNotExist(err) {
@@ -170,43 +236,116 @@ func setupRuntimeRequirementsForSelection(root string, commands []string, select
 			}
 		}
 		if data, ok := read("package.json"); ok {
-			var pkg struct {
-				Engines        map[string]string `json:"engines"`
-				PackageManager string            `json:"packageManager"`
+			inspection.packageConfigs = appendUniqueString(inspection.packageConfigs, source("package.json"))
+			// Development constraints can narrow the owning workspace's
+			// explicit pin. Only a packageManager field replaces that pin.
+			inheritedName := ""
+			addManagers := func(pkg setupPackageManifest) bool {
+				explicit := strings.TrimSpace(pkg.PackageManager)
+				var manager nodeDevelopmentManager
+				var problem string
+				if scope.runtimes["npm"] || scope.runtimes["pnpm"] || scope.runtimes["yarn"] {
+					manager, problem = pkg.developmentManager()
+				}
+				name := manager.Name
+				if explicit != "" {
+					name, _, _ = strings.Cut(explicit, "@")
+				}
+				if inheritedName != "" && name != inheritedName {
+					warnings = append(warnings, "workspace package manager differs from the selected development manager: "+source("package.json"))
+					return true
+				}
+				add("package_manager", explicit, source("package.json")+" (packageManager)")
+				origin := source("package.json") + " (devEngines.packageManager)"
+				switch {
+				case problem != "":
+					warnings = append(warnings, problem+": "+origin)
+				case manager.Name == "":
+					return explicit != ""
+				case name != manager.Name:
+					warnings = append(warnings, "development package manager differs from packageManager: "+origin)
+				default:
+					// Each invoked manager must agree, even when another
+					// phase uses the declared one in this same directory.
+					for _, invoked := range []string{"npm", "pnpm", "yarn"} {
+						if scope.runtimes[invoked] && invoked != manager.Name {
+							warnings = append(warnings, "development package manager differs from the command "+invoked+": "+origin)
+							if !scope.runtimes[manager.Name] {
+								return explicit != ""
+							}
+						}
+					}
+					// Only an applicable development manager can constrain
+					// which workspace pin the selected command inherits.
+					inheritedName = manager.Name
+					// npm permits an installed version outside an advisory
+					// devEngines range. Explicit packageManager pins still apply.
+					if manager.Version != "" && !(manager.Name == "npm" && manager.advisory()) {
+						add("package_manager", manager.Name+"@"+manager.Version, origin)
+					}
+				}
+				return explicit != ""
 			}
-			if json.Unmarshal(data, &pkg) == nil {
+			var pkg setupPackageManifest
+			if setupDecodePackageManifest(source("package.json"), data, &pkg) == nil {
 				add("node", pkg.Engines["node"], source("package.json")+" (engines.node)")
-				add("package_manager", pkg.PackageManager, source("package.json")+" (packageManager)")
+				resolved := addManagers(pkg)
 				// Workspace ownership and package engines are separate. Inherit
 				// a manager pin only from an ancestor that owns this package.
 				packageDir := filepath.Dir(source("package.json"))
-				for current := packageDir; strings.TrimSpace(pkg.PackageManager) == "" && current != "."; {
-					current = filepath.Dir(current)
+				for current := packageDir; !scope.ignoreWorkspace && current != packageRoot && current != "."; {
+					// pnpm only inherits from the nearest pnpm workspace.
+					// Modern Yarn stops at a project's own lockfile.
+					if scope.runtimes["pnpm"] {
+						if !pnpmWorkspace {
+							break
+						}
+						current = packageRoot
+					} else {
+						if scope.runtimes["yarn"] && !preflightapi.RuntimeRequirementImplies(inspection.yarnRequirement, "<2") && inspection.recordPackageInput(root, current, "yarn.lock") {
+							break
+						}
+						current = filepath.Dir(current)
+					}
 					parentData, ok := readAt(current, "package.json", false)
 					if !ok {
 						continue
 					}
 					var parent struct {
-						PackageManager string            `json:"packageManager"`
-						Workspaces     workspacePatterns `json:"workspaces"`
+						setupPackageManifest
+						Workspaces workspacePatterns `json:"workspaces"`
 					}
-					if json.Unmarshal(parentData, &parent) != nil {
-						warnings = append(warnings, "invalid runtime declaration JSON: "+source("package.json"))
+					if setupDecodePackageManifest(source("package.json"), parentData, &parent) != nil {
+						warnings = append(warnings, "invalid package runtime declaration: "+source("package.json"))
 						break
 					}
-					if strings.TrimSpace(parent.PackageManager) == "" {
-						continue
-					}
+					// An owning manifest affects package selection even
+					// when neither package needs to inherit a manager.
 					patterns := []string(parent.Workspaces)
-					if workspaceData, ok := readAt(current, "pnpm-workspace.yaml", false); ok {
-						var pnpm struct {
-							Packages []string `yaml:"packages"`
+					if scope.runtimes["npm"] {
+						patterns = setupNpmWorkspacePatterns(cleanWorkspacePatterns(patterns))
+					} else if scope.runtimes["yarn"] {
+						version := inspection.yarnRequirement
+						if version == "" || version == "installed" {
+							version = parent.yarnVersion()
 						}
-						if yaml.Unmarshal(workspaceData, &pnpm) != nil {
-							warnings = append(warnings, "invalid package-manager workspace declaration: "+source("pnpm-workspace.yaml"))
-							break
+						patterns = yarnWorkspacePatterns(cleanWorkspacePatterns(patterns), version)
+					}
+					// npm and Yarn resolve ownership from package.json. A
+					// pnpm-only workspace cannot select their manager pins.
+					if scope.runtimes["pnpm"] || !scope.runtimes["npm"] && !scope.runtimes["yarn"] {
+						if workspaceData, ok := readAt(current, "pnpm-workspace.yaml", false); ok {
+							pnpm, err := parsePnpmWorkspacePatterns(workspaceData)
+							if err != nil {
+								warnings = append(warnings, "invalid package-manager workspace declaration: "+source("pnpm-workspace.yaml"))
+								break
+							}
+							if scope.runtimes["pnpm"] {
+								patterns = pnpm
+							} else {
+								patterns = append(patterns, pnpm...)
+							}
 						}
-						patterns = append(patterns, pnpm.Packages...)
 					}
 					patterns = cleanWorkspacePatterns(patterns)
 					if !setupRuntimeWorkspacePatternsSupported(patterns) {
@@ -214,13 +353,18 @@ func setupRuntimeRequirementsForSelection(root string, commands []string, select
 						break
 					}
 					rel, err := filepath.Rel(current, packageDir)
-					if err == nil && workspacePatternsInclude(patterns, filepath.ToSlash(rel)) {
-						pkg.PackageManager = parent.PackageManager
-						add("package_manager", pkg.PackageManager, source("package.json")+" (packageManager)")
+					if err == nil && workspacePatternsInclude(patterns, filepath.ToSlash(rel), scope.runtimes["npm"]) {
+						inspection.packageConfigs = appendUniqueString(inspection.packageConfigs, source("package.json"))
+						if workspace := source("pnpm-workspace.yaml"); workspace == filepath.ToSlash(filepath.Join(current, "pnpm-workspace.yaml")) {
+							inspection.packageConfigs = appendUniqueString(inspection.packageConfigs, workspace)
+						}
+						if !resolved && parent.hasManager() {
+							resolved = addManagers(parent.setupPackageManifest)
+						}
 					}
 				}
 			} else {
-				warnings = append(warnings, "invalid runtime declaration JSON: "+source("package.json"))
+				warnings = append(warnings, "invalid package runtime declaration: "+source("package.json"))
 			}
 		}
 		if data, ok := read("global.json"); ok {
@@ -235,16 +379,41 @@ func setupRuntimeRequirementsForSelection(root string, commands []string, select
 		}
 	}
 	sort.Slice(requirements, func(i, j int) bool {
+		// Apply explicit pins before development constraints across all
+		// command scopes, regardless of traversal order.
+		left := strings.HasSuffix(requirements[i].Source, "(devEngines.packageManager)")
+		right := strings.HasSuffix(requirements[j].Source, "(devEngines.packageManager)")
+		if left != right {
+			return !left
+		}
 		return fmt.Sprint(requirements[i]) < fmt.Sprint(requirements[j])
 	})
-	return requirements, uniqueStrings(warnings)
+	inspection.declarations = requirements
+	return uniqueStrings(warnings)
+}
+
+// Keep the JSON field names and custom decoders for package manager pins.
+func setupDecodePackageManifest(path string, data []byte, pkg any) error {
+	if filepath.Ext(path) == ".yaml" {
+		var values map[string]any
+		if err := yaml.Unmarshal(data, &values); err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(values)
+		if err != nil {
+			return err
+		}
+		data = encoded
+	}
+	return json.Unmarshal(data, pkg)
 }
 
 func setupRuntimeWorkspacePatternsSupported(patterns []string) bool {
 	for _, pattern := range patterns {
 		// The repository matcher supports path globs, ** and exclusions. It
-		// does not implement brace expansion, extglobs or escaped glob syntax.
-		if strings.ContainsAny(pattern, "{}()\\") {
+		// does not implement brace expansion, extglobs, escaped glob syntax
+		// or POSIX classes such as [[:alpha:]] accepted by npm.
+		if strings.ContainsAny(pattern, "{}()\\") || strings.Contains(pattern, "[:") {
 			return false
 		}
 		if _, err := path.Match(strings.TrimPrefix(pattern, "!"), ""); err != nil {

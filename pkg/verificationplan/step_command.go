@@ -95,7 +95,9 @@ __readyci_timeout_log="$(umask 077 && ` + makeLog + `)" || exit 125
 ` + reserveLog + `# The child shell inherits only exported values, including exported empty strings.
 __readyci_saved_env=()
 for __readyci_name in LC_ALL BASH_ENV; do
-  if [[ -v $__readyci_name && ${!__readyci_name@a} == *x* ]]; then
+  __readyci_attrs=$(builtin declare -p "$__readyci_name" 2>/dev/null) || __readyci_attrs=
+  __readyci_attrs=${__readyci_attrs#declare -}
+  if [[ ${__readyci_attrs%% *} == *x* && ${!__readyci_name+x} == x ]]; then
     __readyci_saved_env+=(x "${!__readyci_name}")
   else
     __readyci_saved_env+=('' '')

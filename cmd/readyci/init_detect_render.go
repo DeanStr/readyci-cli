@@ -10,6 +10,8 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/config"
 )
 
+var detectedSyncExcludes = []string{".npmrc*", "test-results", "tmp"}
+
 func renderDetectedProjectTemplate(root, projectID, image, profile string, checks []detectedCheck, affectedRules []config.AffectedRule, signals []string, unmatchedChecks config.CommandList) string {
 	image = strings.TrimSpace(image)
 	networkConfig := detectedNetworkConfig(root, profile, checks)
@@ -40,7 +42,7 @@ func renderDetectedProjectTemplate(root, projectID, image, profile string, check
 	b.WriteString(`sync:
   include_untracked: true
   # Built-in filtering excludes .env*, build outputs, and dependency directories.
-  exclude: [".npmrc*", "test-results", "tmp"]
+  exclude: ["` + strings.Join(detectedSyncExcludes, `", "`) + `"]
 
 artifacts:
   paths:
@@ -196,6 +198,8 @@ func detectedDependencyHosts(root string, checks []detectedCheck) []string {
 				selected = append(selected, "index.crates.io", "static.crates.io", "static.rust-lang.org")
 			case "python":
 				selected = append(selected, "pypi.org", "files.pythonhosted.org")
+			case "ruby":
+				selected = append(selected, "rubygems.org", "index.rubygems.org")
 			case "java":
 				selected = append(selected, detectedJavaDependencyHosts(root, check)...)
 			}
@@ -229,7 +233,7 @@ func detectedJavaDependencyHosts(root string, check detectedCheck) []string {
 	}
 	gradle, wrapper, oracleJavadoc := false, false, false
 	for _, command := range commands {
-		for _, call := range setupExpandedShellCommands(command) {
+		for _, call := range inspectSetupShell(command).calls {
 			executable := executableShellCommandFromCommand(call)
 			args := executable.Args
 			if len(args) == 0 || args[0].Dynamic {

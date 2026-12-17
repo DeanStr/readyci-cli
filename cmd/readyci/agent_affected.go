@@ -34,6 +34,11 @@ func buildAgentAffectedPlanReport(apiURL, projectID, changes, goal, intent strin
 	if err != nil {
 		return agentPlanReport{}, err
 	}
+	checks := checkRunPlansFromAffected(plans)
+	preparation, err := agentPreparationWarnings(checks, warmPlans)
+	if err != nil {
+		return agentPlanReport{}, err
+	}
 	status := "ready"
 	reason := "matched_changed_paths"
 	if len(plans) == 0 {
@@ -58,8 +63,8 @@ func buildAgentAffectedPlanReport(apiURL, projectID, changes, goal, intent strin
 			Signals:        signals,
 			SelectedReason: "Configured affected rules decide which checks match the changed files.",
 		})),
-		Policy:        agentPolicyForPlansForIntent(dryRun.ChangeMode, intent, requestSecrets, checkRunPlansFromAffected(plans)),
-		Warnings:      append(agentWarningsForAffectedProfileExpansion(warnings), agentPreparationWarnings(warmPlans)...),
+		Policy:        agentPolicyForPlansForIntent(dryRun.ChangeMode, intent, requestSecrets, checks),
+		Warnings:      append(agentWarningsForAffectedProfileExpansion(warnings), preparation...),
 		VerifyCommand: agentAffectedVerifyCommand(apiURL, dryRun.ProjectID, dryRun.ChangeMode, intent, requestSecrets),
 	}
 	if len(plans) == 1 {
@@ -88,14 +93,21 @@ func checkRunPlansFromAffected(plans []affectedCheckPlan) []checkRunPlan {
 
 // Preparation may reach the network while the checks keep their own policy,
 // so every plan preview names each preparation step and its access.
-func agentPreparationWarnings(warmPlans []affectedCheckPlan) []agentWarning {
+func agentPreparationWarnings(checks []checkRunPlan, warmPlans []affectedCheckPlan) ([]agentWarning, error) {
+	downloads, err := runtimeDownloadWarnings(checks, warmPlans)
+	if err != nil {
+		return nil, err
+	}
 	var warnings []agentWarning
 	for _, warm := range warmPlans {
 		warnings = append(warnings, agentWarning{Section: "preparation", Message: "Automatic dependency preparation: " + warm.Plan.Name +
 			"; network_mode=" + warm.Plan.Options.NetworkMode + "; network_allowlist=" + strings.Join(warm.Plan.Options.NetworkAllowlist, ",") +
 			". Verification uses the prepared cache in this session and retains its configured network policy."})
 	}
-	return warnings
+	for _, message := range downloads {
+		warnings = append(warnings, agentWarning{Section: "runtime", Message: message})
+	}
+	return warnings, nil
 }
 
 func agentDependencyWarmPlansForAffected(cwd string, plans []affectedCheckPlan, cfg config.ProjectConfig, resolveOptions checkResolveOptions, intent string) ([]affectedCheckPlan, error) {

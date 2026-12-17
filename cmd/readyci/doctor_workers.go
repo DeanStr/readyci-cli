@@ -14,6 +14,8 @@ import (
 )
 
 type workerCapabilityReport struct {
+	RuntimeNetworkHint        string                               `json:"runtime_network_hint,omitempty"`
+	Check                     string                               `json:"check,omitempty"`
 	RuntimePreparation        []preflightapi.RuntimeArchive        `json:"runtime_preparation,omitempty"`
 	ScratchSizeBytes          int64                                `json:"scratch_size_bytes,omitempty"`
 	Claimable                 bool                                 `json:"claimable"`
