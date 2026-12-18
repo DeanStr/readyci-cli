@@ -176,6 +176,9 @@ func CanonicalRuntimeRequirements(requirements map[string]string) (map[string]st
 			result[name] = value
 			continue
 		}
+		if (name == "rust" || name == "cargo") && (value == "stable" || value == "nightly" || value == "beta") {
+			return nil, fmt.Errorf("runtime %s: unsupported channel %q. Use installed for the image toolchain or a numeric release. If CI requires this channel, select installed and prepare it with rustup in a writable RUSTUP_HOME", name, value)
+		}
 		if _, _, pinned := PackageManagerIntegrityRequirement(value); pinned && name == "pnpm" {
 			result[name] = value
 			continue

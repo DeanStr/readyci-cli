@@ -4447,3 +4447,43 @@ checks:
 		}
 	}
 }
+
+func TestSetupPreviewChecksGitDescriptionBeforeWorkerLookup(t *testing.T) {
+	chdirCLITestRepo(t, "describe")
+	runGitForCLITest(t, "init")
+	runGitForCLITest(t, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "base", "--allow-empty")
+	runGitForCLITest(t, "tag", "v1.0")
+	runGitForCLITest(t, "clone", "-q", "--depth=1", "--no-local", ".", "shallow")
+	t.Chdir("shallow")
+	cfg := config.ProjectConfig{Checks: map[string]config.CheckConfig{
+		"build": {Command: "uv build", Sync: config.SyncConfig{GitDescribe: true}},
+		"test":  {Command: "pytest"},
+	}}
+	preview := func(name string) *setupEnvironmentReport {
+		report := setupReport{ConfigStatus: "ok", Check: name, ProjectID: "example"}
+		reconcileSetupEnvironment(setupOptions{}, cfg, &report)
+		return report.Environment
+	}
+	if env := preview("build"); env.Status != "blocked" || !strings.Contains(strings.Join(env.Blockers, " "), "git fetch --unshallow --tags") {
+		t.Fatalf("missing shallow checkout blocker: %+v", env)
+	}
+	if env := preview("test"); env.Status == "blocked" || strings.Contains(strings.Join(env.Warnings, " "), "git_describe") {
+		t.Fatalf("unrelated check received Git guidance: %+v", env)
+	}
+	cfg.Network = config.NetworkConfig{Mode: "none", WarmMode: "allowlist", WarmAllowlist: []string{"pypi.org"}}
+	cfg.Checks["dependencies"] = config.CheckConfig{Command: "uv sync", Sync: config.SyncConfig{GitDescribe: true}}
+	if env := preview("test"); env.Status != "blocked" || !strings.Contains(strings.Join(env.Blockers, " "), "sync.git_describe") {
+		t.Fatalf("dependency history requirement missed: %+v", env)
+	}
+	runGitForCLITest(t, "fetch", "--unshallow", "--tags")
+	for _, name := range []string{"build", "test"} {
+		env := preview(name)
+		if env.Status == "blocked" || strings.Count(strings.Join(env.Warnings, " "), ".git/readyci/git-describe") != 1 {
+			t.Fatalf("expected one build version reminder for %s: %+v", name, env)
+		}
+	}
+	runGitForCLITest(t, "tag", "-d", "v1.0")
+	if env := preview("build"); env.Status != "blocked" || !strings.Contains(strings.Join(env.Blockers, " "), "git fetch --tags") {
+		t.Fatalf("missing tag blocker: %+v", env)
+	}
+}

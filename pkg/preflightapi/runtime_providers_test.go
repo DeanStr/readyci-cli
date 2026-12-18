@@ -109,6 +109,8 @@ func TestRuntimePreparationForPinnedLinuxJobs(t *testing.T) {
 		artifacts                        int
 	}{
 		{"Go matrix", "go", ">=1.17 <1.25", "1.24.13", GoRuntimeDownloadHost, 1},
+		{"Go 1.20", "go", "1.20", "1.20.14", GoRuntimeDownloadHost, 1},
+		{"Go 1.21", "go", "1.21.x", "1.21.13", GoRuntimeDownloadHost, 1},
 		{"Go series", "go", "1.23.x", "1.23.12", GoRuntimeDownloadHost, 1},
 		{"Rust 1.88", "rust", "1.88.0", "1.88.0", RustRuntimeDownloadHost, 6},
 		{"Rust 1.90", "rust", "1.90.0", "1.90.0", RustRuntimeDownloadHost, 6},
@@ -234,7 +236,7 @@ func TestRuntimeRejectionListsWorkerVersions(t *testing.T) {
 	}{
 		{"installed only", map[string]string{"node": "16"}, nil, "installed node versions [18.12.0]", "24.15.0"},
 		{"archive requires host", map[string]string{"node": "16"}, []string{NodeRuntimeProviderCapability()}, "node archives at nodejs.org [24.15.0 24.22.2]", RuntimeDownloadDenial},
-		{"one healthy disk", map[string]string{"go": "1.20"}, []string{first.Capability()}, "Go SDK disks [" + GoRuntimeCatalog()[0].Version + "]", GoRuntimeCatalog()[1].Version},
+		{"one healthy disk", map[string]string{"go": "1.19"}, []string{first.Capability()}, "Go SDK disks [" + GoRuntimeCatalog()[0].Version + "]", GoRuntimeCatalog()[1].Version},
 		{"pnpm node prerequisite", map[string]string{"node": "18.12.0", "pnpm": "11"}, []string{PnpmRuntimeProviderCapability()}, "pnpm archives at registry.npmjs.org [10.33.4 10.34.9 12.", " 11.20.0 12."},
 		{"rust release", map[string]string{"rust": "1.72"}, []string{RustRuntimeProviderCapability()}, "rust archives at static.rust-lang.org [1.88.0 1.90.0", "1.88.0 1.88.0"},
 	} {

@@ -4,6 +4,16 @@ package preflightapi
 
 var goSDKDisks = []GoSDKDisk{
 	{
+		ArchiveSHA256: "ff445e48af27f93f66bd949ae060d97991c83e11289009d311f25426258f9c44",
+		SHA256:        "82dd354c3c737ead97d288ff679f47793fcab9863e84fc0232e5307526a49fd5",
+		SizeBytes:     245215232,
+	},
+	{
+		ArchiveSHA256: "502fc16d5910562461e6a6631fb6377de2322aad7304bf2bcd23500ba9dab4a7",
+		SHA256:        "b9a12b69d09cb9af17c251cc99273ce5c971a2212d020dcb30864a31b78a6a9e",
+		SizeBytes:     214372352,
+	},
+	{
 		ArchiveSHA256: "d3847fef834e9db11bf64e3fb34db9c04db14e068eeb064f49af747010454f90",
 		SHA256:        "e14b7fca5079f10e1183d3a73f12d6061f99c88d1a650f51dc5e79a82975e144",
 		SizeBytes:     235446272,

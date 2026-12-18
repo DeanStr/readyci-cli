@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/DeanStr/readyci-cli/internal/api"
+	"github.com/DeanStr/readyci-cli/internal/syncbundlebuild"
 	"github.com/DeanStr/readyci-cli/pkg/config"
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 	"github.com/DeanStr/readyci-cli/pkg/syncbundle"
@@ -130,6 +131,17 @@ func reconcileSetupEnvironment(options setupOptions, cfg config.ProjectConfig, r
 		}
 		if err := bindPreviewRuntimes(plan, dependencies); err != nil {
 			environment.Blockers = append(environment.Blockers, err.Error())
+		}
+		// All source views share the checkout. Check history even when setup
+		// has no credentials for a worker probe, without packaging the tree.
+		if plan.Options.SyncGitDescribe || slices.ContainsFunc(dependencies, func(dep affectedCheckPlan) bool {
+			return dep.Plan.Options.SyncGitDescribe
+		}) {
+			if err := syncbundlebuild.CheckGitDescribe(context.Background(), root, plan.Options.ChangeMode); err != nil {
+				environment.Blockers = append(environment.Blockers, "sync.git_describe: "+err.Error())
+			} else {
+				environment.Warnings = append(environment.Warnings, setupGitVersionWarning(root))
+			}
 		}
 		environment.RuntimeRequirements = preflightapi.CloneRuntimeRequirements(plan.Options.RuntimeRequirements)
 		commands, environment.Requirements, environment.Unresolved = setupPlanReview(root, cfg, *plan, report.ImportScope, len(dependencies) > 0)
@@ -504,6 +516,7 @@ func setupPlanReview(root string, cfg config.ProjectConfig, plan checkRunPlan, s
 		setupImportedWorkflowUnresolved(root, cfg.Checks[plan.Name], plan.Name, scope, plan.Options.RuntimeRequirements),
 		setupUnresolvedForCheck(mergeSetupUnresolved(
 			setupPythonDependencyReview(root, tests, plan.Options.PrepareCommands, hasDependencies),
+			setupPythonJobReview(root, plan.Options.Command, plan.Options.PrepareCommands),
 			declaredItems, scopeItems,
 			packageItems,
 			setupStagedDeclarationReview(root, plan, inspection.sourcePaths, packageItems),

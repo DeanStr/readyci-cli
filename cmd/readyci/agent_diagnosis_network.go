@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/DeanStr/readyci-cli/pkg/diagnosiscommon"
@@ -26,6 +27,8 @@ var unreachableHostPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\b(?:enotfound|eai_again) ([a-z0-9.-]+)`),
 	regexp.MustCompile(`(?:failed to resolve|temporary failure resolving|unable to resolve host address) ['‘"]([a-z0-9.-]+)`),
 	regexp.MustCompile(`unknownhostexception: ([a-z0-9.-]+)`),
+	// Maven Surefire abbreviates UnknownHostException in its failure summary.
+	regexp.MustCompile(`» unknownhost ([a-z0-9.-]+)`),
 	regexp.MustCompile(`unknown host:? ['‘"]?([a-z0-9.-]+)`),
 	regexp.MustCompile(`\bhost='([a-z0-9.-]+)'`),
 	regexp.MustCompile(`\bresolving ([a-z0-9.-]+)\.{3} failed`),
@@ -35,16 +38,19 @@ var unreachableHostPatterns = []*regexp.Regexp{
 // would not help.
 var nonPublicHostSuffixes = []string{".local", ".localhost", ".internal", ".lan", ".home.arpa", ".svc", ".test", ".example", ".invalid"}
 
-// networkPolicyAdvisory suggests reviewing the run's egress policy when its
-// own output names hosts that could not be resolved or reached and that the
-// policy does not permit. It is secondary guidance: the authoritative
-// classification is unchanged and the failure may have another cause.
-func networkPolicyAdvisory(status, networkMode string, allowlist []string, events []preflightapi.RunEvent) string {
+type commandAdvisories struct {
+	network        string
+	maven          string
+	frameworkFrame bool
+	git            string
+}
+
+// Inspect only bounded command output. These hints never establish a verdict
+// or authorize widening the run's network policy.
+func inspectCommandFailures(status, networkMode string, allowlist []string, events []preflightapi.RunEvent, primaryFile string) commandAdvisories {
+	var hints commandAdvisories
 	if status != preflightapi.StatusFailed && status != preflightapi.StatusTimedOut {
-		return ""
-	}
-	if networkMode != "none" && networkMode != "allowlist" {
-		return ""
+		return hints
 	}
 	permitted := map[string]bool{}
 	for _, entry := range allowlist {
@@ -53,31 +59,70 @@ func networkPolicyAdvisory(status, networkMode string, allowlist []string, event
 		}
 	}
 	var hosts []string
-	seen := map[string]bool{}
-	scanCommandOutputLines(events, func(line string) bool {
-		for _, host := range unreachableHosts(line) {
-			if permitted[host] || seen[host] {
-				continue
-			}
-			seen[host] = true
-			hosts = append(hosts, host)
+	var maven string
+	scanCommandOutputLines(events, func(line string) {
+		line = strings.TrimSpace(diagnosiscommon.StripDiagnosticANSI(line))
+		if strings.Contains(line, "fatal: ambiguous argument '") && strings.Contains(line, "...HEAD': unknown revision or path") {
+			hints.git = "Git could not resolve the comparison range. Hosted snapshots have a synthetic baseline. sync.git_describe supplies version metadata only. The job needs the real comparison ref and merge history. For an authorized public checkout, see the setup reference on Git comparisons. Otherwise report missing inputs and keep the comparison enabled."
 		}
-		return len(hosts) < networkAdvisoryHostLimit
+		if strings.HasSuffix(primaryFile, ".java") && strings.Contains(line, "("+primaryFile+":") &&
+			(strings.HasPrefix(line, "at java.") || strings.HasPrefix(line, "at sun.") ||
+				strings.HasPrefix(line, "at jdk.internal.") || strings.HasPrefix(line, "at org.apache.maven.")) {
+			hints.frameworkFrame = true
+		}
+		if networkMode != "none" && networkMode != "allowlist" {
+			return
+		}
+		// Optional plugins may log many DNS exceptions before Maven reports
+		// the failing goal. Prefer hosts in explicit errors over those traces.
+		var source string
+		if strings.HasPrefix(line, "[ERROR]") {
+			switch {
+			case strings.Contains(line, "» UnknownHost "):
+				source = "Maven Surefire"
+			case strings.Contains(line, "error: Error fetching URL:") && strings.Contains(line, "java.net.UnknownHostException:"):
+				source = "Maven Javadoc"
+			}
+		}
+		if source != "" && maven == "" {
+			maven = source
+			hosts = nil
+		} else if source != "" && source != maven {
+			maven = "Maven"
+		}
+		if (source == "" && maven != "") || len(hosts) == networkAdvisoryHostLimit {
+			return
+		}
+		for _, host := range unreachableHosts(line) {
+			if !permitted[host] && !slices.Contains(hosts, host) {
+				hosts = append(hosts, host)
+				if len(hosts) == networkAdvisoryHostLimit {
+					break
+				}
+			}
+		}
 	})
 	if len(hosts) == 0 {
-		return ""
+		return hints
 	}
-	listed := strings.Join(hosts[:min(len(hosts), networkAdvisoryHostLimit)], ", ")
+	listed := strings.Join(hosts, ", ")
+	reporter := "Command output"
+	if maven != "" {
+		reporter = maven
+		hints.maven = maven + " reported a name resolution error for " + listed + "."
+	}
 	const secondary = " This secondary guidance does not replace the terminal failure."
 	if networkMode == "none" {
-		return fmt.Sprintf("Command output reports unresolved or unreachable hosts while this run had no network access: %s. If the check needs them, fetch them during dependency preparation (network.warm_allowlist) or run the check with network_mode allowlist including them.%s", listed, secondary)
+		hints.network = fmt.Sprintf("%s reports unreachable hosts with networking disabled: %s. If required, fetch dependencies via network.warm_allowlist or use a check-specific allowlist.%s", reporter, listed, secondary)
+	} else {
+		hints.network = fmt.Sprintf("%s reports unreachable hosts outside the run's allowlist: %s. Confirm each host is required before adding it to the check's network_allowlist.%s", reporter, listed, secondary)
 	}
-	return fmt.Sprintf("Command output reports unresolved or unreachable hosts that are not in this run's network allowlist: %s. If the check needs them, add them to network.allowlist or the check's network_allowlist.%s", listed, secondary)
+	return hints
 }
 
 func unreachableHosts(line string) []string {
 	lower := strings.ToLower(line)
-	if !diagnosiscommon.RegistryEgressReachabilityFailureText(lower) && !strings.Contains(lower, "unknownhostexception") && !strings.Contains(lower, "unknown host") {
+	if !diagnosiscommon.RegistryEgressReachabilityFailureText(lower) && !strings.Contains(lower, "unknownhost") && !strings.Contains(lower, "unknown host") {
 		return nil
 	}
 	var hosts []string
@@ -115,16 +160,16 @@ func publicHostname(candidate string) string {
 // stderr. Chunks are joined only within one stream, phase and step; service
 // output, lifecycle events and undecodable chunks are skipped. Inspection is
 // bounded by total bytes, distinct sources and line length.
-func scanCommandOutputLines(events []preflightapi.RunEvent, visit func(string) bool) {
+func scanCommandOutputLines(events []preflightapi.RunEvent, visit func(string)) {
 	type source struct{ stream, phase, step string }
 	partial := map[source]string{}
 	var order []source
 	remaining := networkAdvisoryLogLimit
-	emit := func(line string) bool {
+	emit := func(line string) {
 		if len(line) > networkAdvisoryLineLimit {
 			line = line[:networkAdvisoryLineLimit]
 		}
-		return visit(line)
+		visit(line)
 	}
 	for _, event := range events {
 		if event.Service != "" || (event.Type != preflightapi.EventStdout && event.Type != preflightapi.EventStderr) {
@@ -152,9 +197,7 @@ func scanCommandOutputLines(events []preflightapi.RunEvent, visit func(string) b
 		remaining -= len(data)
 		lines := strings.Split(partial[key]+string(data), "\n")
 		for _, line := range lines[:len(lines)-1] {
-			if !emit(line) {
-				return
-			}
+			emit(line)
 		}
 		tail := lines[len(lines)-1]
 		if len(tail) > networkAdvisoryLineLimit {
@@ -163,8 +206,28 @@ func scanCommandOutputLines(events []preflightapi.RunEvent, visit func(string) b
 		partial[key] = tail
 	}
 	for _, key := range order {
-		if partial[key] != "" && !emit(partial[key]) {
-			return
+		if partial[key] != "" {
+			emit(partial[key])
 		}
 	}
+}
+
+// A skipped test or a JVM stack frame is a poor edit target. Keep the
+// recorded diagnosis and any concrete test failure intact.
+func refineCommandRepair(repair *agentRepairPacket, hints commandAdvisories) {
+	if repair.Classification != preflightapi.ClassificationTestFailed || repair.FailingTest != "" {
+		return
+	}
+	summary := repair.Summary
+	switch {
+	case hints.git != "" && strings.HasPrefix(summary, "SKIPPED "):
+		repair.Summary = "Git could not resolve the comparison range."
+	case hints.maven != "" && hints.frameworkFrame && (strings.HasPrefix(summary, "at ") ||
+		strings.Contains(summary, "at java.base/") || strings.Contains(summary, "java.net.")):
+		repair.Summary = hints.maven
+	default:
+		return
+	}
+	repair.PrimaryFile = ""
+	repair.TargetFiles = nil
 }

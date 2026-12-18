@@ -93,9 +93,14 @@ func buildAgentExplainReport(ctx context.Context, client *api.Client, apiURL, ru
 		})
 	}
 	repair := buildAgentRepairPacket(diagnosis, detail.Spec.Command, rerunCommand, logsCommand, evidence, evidencePacks, detail.PolicyReasons)
-	if advisory := networkPolicyAdvisory(status, detail.Spec.NetworkMode, detail.Spec.NetworkAllowlist, eventsResp.Events); advisory != "" {
+	hints := inspectCommandFailures(status, detail.Spec.NetworkMode, detail.Spec.NetworkAllowlist, eventsResp.Events, repair.PrimaryFile)
+	if advisory := hints.network; advisory != "" {
 		warnings = append(warnings, agentWarning{Code: "host_outside_network_policy", Section: "network_policy", Message: advisory})
 		repair.RootCause += " " + advisory
+	}
+	if hints.git != "" {
+		warnings = append(warnings, agentWarning{Code: "missing_git_history", Section: "sync", Message: hints.git})
+		repair.RootCause += " " + hints.git
 	}
 	var testResults *preflightapi.RunTestResults
 	if detail.TestResults != nil {
@@ -109,6 +114,7 @@ func buildAgentExplainReport(ctx context.Context, client *api.Client, apiURL, ru
 			}
 		}
 	}
+	refineCommandRepair(&repair, hints)
 	runtimeDiagnostics := preflightapi.RuntimeDiagnosticsFromEvents(eventsResp.Events)
 	nextStep := recommendedNextStep(diagnosis, apiURL, checkName, requestSecrets)
 	if runtimeDiagnostics != nil && diagnosis.Kind == preflightapi.ClassificationWorkerInternalError {

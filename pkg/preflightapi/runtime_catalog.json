@@ -3,6 +3,22 @@
   "catalogs": {
     "go_archive_v1": [
       {
+        "version": "1.20.14",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://dl.google.com/go/go1.20.14.linux-amd64.tar.gz",
+        "sha256": "ff445e48af27f93f66bd949ae060d97991c83e11289009d311f25426258f9c44",
+        "size_bytes": 100448992
+      },
+      {
+        "version": "1.21.13",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://dl.google.com/go/go1.21.13.linux-amd64.tar.gz",
+        "sha256": "502fc16d5910562461e6a6631fb6377de2322aad7304bf2bcd23500ba9dab4a7",
+        "size_bytes": 66660837
+      },
+      {
         "version": "1.23.12",
         "os": "linux",
         "arch": "amd64",

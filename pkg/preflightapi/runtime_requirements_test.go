@@ -227,3 +227,14 @@ func TestRubyRuntimeSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestRustChannelErrorExplainsProvisioning(t *testing.T) {
+	for _, name := range []string{"rust", "cargo"} {
+		for _, channel := range []string{"stable", "nightly", "beta"} {
+			_, err := CanonicalRuntimeRequirements(map[string]string{name: channel})
+			if err == nil || !strings.Contains(err.Error(), "installed") || !strings.Contains(err.Error(), "rustup") {
+				t.Fatalf("%s %s: %v", name, channel, err)
+			}
+		}
+	}
+}

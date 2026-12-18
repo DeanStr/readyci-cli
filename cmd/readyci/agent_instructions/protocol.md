@@ -13,8 +13,11 @@ and auxiliary jobs separate unless requested.
 If needed, write the check in `.readyci.yml` with the assigned project ID (`READYCI_PROJECT_ID`).
 Preserve that job's full test command, working directory, `runtime_requirements`,
 dependencies, services and minimum network access. Keep tests out of `prepare`.
+For a Rust stable matrix entry, use `rust: installed` if compatible. See the
+setup reference for extra components or nightly.
 For Git-derived versions (hatch-vcs or setuptools-scm), use `sync.git_describe`
-with a complete tagged checkout. See the setup reference when installed.
+with a complete tagged checkout. Pass the derived version through the build
+runner and verify the installed version. See the setup reference for tox.
 Use block mappings. Match existing YAML files' license headers, formatting
 and quote style. Quote numeric versions (`node: "24"` or `node: '24'`).
 Versions like `pnpm: 11.20.0` are already strings.
@@ -25,7 +28,7 @@ readyci setup --preview --json --check CHECK
 readyci check --dry-run --json CHECK
 ```
 
-Review `environment.unresolved` and `environment.warnings` for each job.
+Review `environment.blockers`, `unresolved` and `warnings` for each job.
 `runtime_status: not_checked` leaves worker availability unknown.
 Check commands, network and `sync.omitted_tracked_files` before upload.
 Resolve blockers, then run `readyci check --json CHECK`.
@@ -44,7 +47,8 @@ Only claim verification for a current, verified session.
 
 ## Handle failures
 
-Inspect `repair` in `readyci agent explain --json RUN_ID`. During onboarding,
+Inspect `repair` and `warnings` in `readyci agent explain --json RUN_ID` before retrying.
+During onboarding,
 repair only Ready CI configuration. Preserve application code, tests, lockfiles
 and access limits. Never skip tests, exclude required inputs or disable package
 verification. Retry only after a relevant fix or a transient error.

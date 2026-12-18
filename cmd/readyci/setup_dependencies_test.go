@@ -188,3 +188,68 @@ func TestSetupImportedMakeJobUsesWorkflowRuntimeOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupPythonJobReviewKeepsUpstreamRowsSeparate(t *testing.T) {
+	root := chdirCLITestRepo(t, "python-jobs")
+	writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/test.yml"), `on: [push]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        version: ["7.*", "8.*"]
+    steps:
+      - run: python -m pip install pytest==${{ matrix.version }}
+      - run: pytest
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip3 install pytest==9.* extra-plugin
+      - run: pytest
+  unrelated:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pip install pytest==7.* extra-plugin
+      - run: make docs
+`)
+	for _, tc := range []struct {
+		args  string
+		mixed bool
+	}{
+		{"'pytest==7.*' extra-plugin", true},
+		{"'pytest==9.*' extra-plugin", false},
+		{"'pytest==8.*'", false},
+		{"'pytest==7.*' unknown-package", false},
+		{"'pytest==7.*' -r extra-plugin", false},
+		{"'pytest==7.*' \"$PLUGIN\"", false},
+	} {
+		cfg, err := config.ParseProjectConfig([]byte("project_id: example\nchecks:\n  test:\n    prepare: |\n      set -eu\n      python -m pip install "+tc.args+"\n      python -m pip install -e .\n    command: pytest\n"), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := setupReport{ConfigStatus: "ok", ProjectID: "example", Check: "test"}
+		reconcileSetupEnvironment(setupOptions{}, cfg, &report)
+		notes := strings.Join(setupUnresolvedNotes(report.Environment.Unresolved), " ")
+		if strings.Contains(notes, "separate upstream jobs") != tc.mixed || len(report.Environment.Blockers) != 0 {
+			t.Errorf("%s: %+v", tc.args, report.Environment)
+		}
+	}
+}
+
+func TestSetupGitVersionWarningTracksHatchAndTox(t *testing.T) {
+	root := t.TempDir()
+	manifest := filepath.Join(root, "pyproject.toml")
+	writeFileForRepoMapTest(t, manifest, "[tool.hatch]\nversion.source = 'vcs'\n")
+	if note := setupGitVersionWarning(root); !strings.Contains(note, "SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NAME") || strings.Contains(note, "env_pkg_base") {
+		t.Fatal(note)
+	}
+	writeFileForRepoMapTest(t, filepath.Join(root, "tox.toml"), "[env_pkg_base]\n")
+	writeFileForRepoMapTest(t, manifest, "[tool.hatch.version]\nsource = 'vcs'\n")
+	if note := setupGitVersionWarning(root); !strings.Contains(note, "env_pkg_base.pass_env+=SETUPTOOLS_SCM_PRETEND_VERSION") {
+		t.Fatal(note)
+	}
+	writeFileForRepoMapTest(t, manifest, "[tool.setuptools_scm]\n")
+	if note := setupGitVersionWarning(root); strings.Contains(note, "Hatch") {
+		t.Fatal(note)
+	}
+}

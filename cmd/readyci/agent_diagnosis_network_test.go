@@ -13,6 +13,10 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 )
 
+func networkPolicyAdvisory(status, mode string, allowlist []string, events []preflightapi.RunEvent) string {
+	return inspectCommandFailures(status, mode, allowlist, events, "").network
+}
+
 func TestNetworkPolicyAdvisoryNamesUnreachableHostsOutsidePolicy(t *testing.T) {
 	stdout := func(text string) []preflightapi.RunEvent {
 		return []preflightapi.RunEvent{{Type: preflightapi.EventStdout, Phase: "command", Data: text + "\n"}}
@@ -36,6 +40,9 @@ func TestNetworkPolicyAdvisoryNamesUnreachableHostsOutsidePolicy(t *testing.T) {
 		{"npm", "failed", "allowlist", []string{"github.com"}, stdout("npm error request to https://registry.npmjs.org/left-pad failed, reason: getaddrinfo ENOTFOUND registry.npmjs.org"), []string{"registry.npmjs.org"}},
 		{"python", "failed", "allowlist", []string{"github.com"}, stdout("HTTPSConnectionPool(host='files.pythonhosted.org', port=443): Max retries exceeded (Caused by NameResolutionError(\"Failed to resolve 'files.pythonhosted.org' ([Errno -3] Temporary failure in name resolution)\"))"), []string{"files.pythonhosted.org"}},
 		{"java", "failed", "allowlist", []string{"github.com"}, stdout("Caused by: java.net.UnknownHostException: services.gradle.org"), []string{"services.gradle.org"}},
+		{"Surefire summary", "failed", "allowlist", []string{"repo.maven.apache.org"}, stdout("[ERROR] LookupTest.testDns:164 » UnknownHost apache.org: Name or service not known"), []string{"apache.org"}},
+		{"Surefire allowed host", "failed", "allowlist", []string{"apache.org"}, stdout("[ERROR] LookupTest.testDns:164 » UnknownHost apache.org"), nil},
+		{"unrelated text", "failed", "allowlist", nil, stdout("Example UnknownHost apache.org"), nil},
 		{"apt", "failed", "none", nil, stdout("Err:1 http://archive.ubuntu.com/ubuntu noble InRelease\n  Temporary failure resolving 'archive.ubuntu.com'"), []string{"archive.ubuntu.com"}},
 		{"several hosts in order", "failed", "allowlist", []string{"github.com"}, stdout("getaddrinfo ENOTFOUND b.example.com\ngetaddrinfo ENOTFOUND a.example.com\ngetaddrinfo ENOTFOUND b.example.com"), []string{"b.example.com", "a.example.com"}},
 		{"single-label service name", "failed", "allowlist", []string{"github.com"}, stdout("dial tcp: lookup postgres on 127.0.0.11:53: no such host"), nil},
@@ -154,5 +161,57 @@ func TestAgentExplainNetworkPolicyAdvisoryPreservesAuthoritativeFailure(t *testi
 	warning := report.Warnings[0]
 	if warning.Section != "network_policy" || warning.Code != "host_outside_network_policy" || !strings.Contains(warning.Message, "tuf-repo-cdn.sigstore.dev") || !strings.Contains(report.Repair.RootCause, warning.Message) || len(report.Repair.Evidence) == 0 {
 		t.Fatalf("network advisory or original evidence missing: repair=%+v warnings=%+v", report.Repair, report.Warnings)
+	}
+}
+
+func TestMavenRepairPrioritizesExplicitErrorsOverPluginNoise(t *testing.T) {
+	for _, test := range []struct{ source, line, host string }{
+		{"Javadoc", "[ERROR] error: Error fetching URL: https://jakarta.ee/specifications/ (java.net.UnknownHostException: jakarta.ee)", "jakarta.ee"},
+		{"Surefire", "[ERROR]   LookupTest.testDns:164 » UnknownHost apache.org", "apache.org"},
+	} {
+		t.Run(test.source, func(t *testing.T) {
+			events := []preflightapi.RunEvent{
+				{Type: "stdout", Phase: "command", Data: "java.net.UnknownHostException: spdx.org\njava.net.UnknownHostException: a.org\njava.net.UnknownHostException: b.org\n" + "\tat org.apache.maven.DefaultMaven.execute (DefaultMaven.java:101)\n\x1b[31m" + test.line[:14]},
+				{Type: "stdout", Phase: "command", Data: test.line[14:] + "\x1b[0m\n"},
+			}
+			hints := inspectCommandFailures("failed", "allowlist", nil, events, "DefaultMaven.java")
+			if !strings.Contains(hints.network, test.host) || strings.Contains(hints.network, "spdx.org") {
+				t.Fatalf("wrong hosts: %+v", hints)
+			}
+			repair := agentRepairPacket{Classification: "test_failed", AgentAction: "fix_code", PrimaryFile: "DefaultMaven.java", Summary: "at org.apache.maven.DefaultMaven.execute (DefaultMaven.java:101)", TargetFiles: []agentRepairTarget{{Path: "DefaultMaven.java"}}}
+			refineCommandRepair(&repair, hints)
+			if !strings.Contains(repair.Summary, test.source) || !strings.Contains(repair.Summary, test.host) || repair.PrimaryFile != "" || len(repair.TargetFiles) != 0 || repair.AgentAction != "fix_code" {
+				t.Fatalf("wrong repair: %+v", repair)
+			}
+			if got := networkPolicyAdvisory("failed", "allowlist", []string{test.host}, events); got != "" {
+				t.Fatalf("allowed host led to irrelevant advisory %s", got)
+			}
+			repair.Summary = "InventoryTest expected 1 but got 0"
+			repair.PrimaryFile = "InventoryTest.java"
+			refineCommandRepair(&repair, hints)
+			if repair.PrimaryFile != "InventoryTest.java" {
+				t.Fatal("overrode an assertion")
+			}
+		})
+	}
+}
+
+func TestMissingGitComparisonIsNotAVersionFailure(t *testing.T) {
+	event := preflightapi.RunEvent{Type: "stderr", Phase: "command", Data: "diff_cover.command_runner.CommandError: fatal: ambiguous argument 'origin/main...HEAD': unknown revision or path not in the working tree."}
+	hints := inspectCommandFailures("failed", "default", nil, []preflightapi.RunEvent{event}, "")
+	if !strings.Contains(hints.git, "merge history") || !strings.Contains(hints.git, "version metadata only") || hints.network != "" {
+		t.Fatalf("wrong advice: %+v", hints)
+	}
+	repair := agentRepairPacket{Classification: "test_failed", Summary: "SKIPPED [1] tests/test_env.py:103", PrimaryFile: "tests/test_env.py"}
+	refineCommandRepair(&repair, hints)
+	if repair.PrimaryFile != "" || !strings.Contains(repair.Summary, "comparison") {
+		t.Fatalf("wrong repair: %+v", repair)
+	}
+	if got := inspectCommandFailures("succeeded", "none", nil, []preflightapi.RunEvent{event}, ""); got.git != "" {
+		t.Fatal("advised on success")
+	}
+	event.Service = "database"
+	if got := inspectCommandFailures("failed", "none", nil, []preflightapi.RunEvent{event}, ""); got.git != "" {
+		t.Fatal("advised on service logs")
 	}
 }

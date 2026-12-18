@@ -68,7 +68,7 @@ func TestAgentSkillSetupProtocolMatchesTheCLI(t *testing.T) {
 // snippet.
 func TestAgentInstructionTargetsShareTheSetupProtocol(t *testing.T) {
 	body := readyCIProtocol
-	for _, want := range []string{"readyci config validate", "readyci setup --preview --json --check CHECK", "environment.unresolved", "sync.omitted_tracked_files", "readyci check --dry-run --json CHECK", "readyci check --json CHECK", "runtime_requirements", "readyci runs tests --json RUN_ID", "readyci runs logs", "readyci agent explain --json", "--intent final-handoff"} {
+	for _, want := range []string{"readyci config validate", "readyci setup --preview --json --check CHECK", "environment.blockers", "`unresolved`", "`warnings`", "sync.omitted_tracked_files", "readyci check --dry-run --json CHECK", "readyci check --json CHECK", "runtime_requirements", "readyci runs tests --json RUN_ID", "readyci runs logs", "readyci agent explain --json", "--intent final-handoff"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("shared instructions omit %q", want)
 		}
@@ -113,8 +113,8 @@ func TestAgentSkillInstalledExamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	examples := strings.Split(string(data), "```yaml\n")[1:]
-	if len(examples) != 4 {
-		t.Fatalf("expected Go, npm, Maven and Git version examples, got %d", len(examples))
+	if len(examples) != 5 {
+		t.Fatalf("expected Go, npm, Maven, Git version and Rust examples, got %d", len(examples))
 	}
 	runGitForCLITest(t, "add", "package-lock.json")
 	runGitForCLITest(t, "-c", "user.name=Ready CI", "-c", "user.email=readyci@example.invalid", "commit", "-qm", "fixture")
@@ -144,6 +144,12 @@ func TestAgentSkillInstalledExamples(t *testing.T) {
 		}
 		if i == 3 && (!strings.HasPrefix(plan.Sync.Git.Describe, "v1.2.3-0-g") || !strings.Contains(plan.Command, "cat .git/readyci/git-describe") || !strings.Contains(plan.Command, `SETUPTOOLS_SCM_PRETEND_VERSION="$version" uv build`)) {
 			t.Fatalf("unexpected Git version plan: %s", output)
+		}
+		if i == 4 && (plan.RuntimeRequirements["rust"] != "installed" || plan.Command != "cargo test" ||
+			!slices.Contains(plan.NetworkAllowlist, "static.rust-lang.org") || len(plan.PrepareCommands) != 1 ||
+			!strings.Contains(plan.PrepareCommands[0], "RUSTUP_HOME=$(mktemp -d)") ||
+			!strings.Contains(plan.PrepareCommands[0], `rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src`)) {
+			t.Fatalf("unexpected Rust component plan: %s", output)
 		}
 		if i == 0 && (plan.Command != "go test ./..." || len(plan.PlannedDependencyChecks) != 0) {
 			t.Fatalf("unexpected Go plan: %s", output)

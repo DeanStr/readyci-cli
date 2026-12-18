@@ -58,8 +58,9 @@ with a local `--prefix` or a digest-pinned image.
 
 Check JDK profiles for disabled plugins or tests. If Apache RAT runs, copy
 the repository's license header into the new YAML file. Check parent, root
-and module POMs for plugin repositories and Javadoc links. Allow required
-redirect hosts such as `dl.google.com` for `maven.google.com`.
+and module POMs for plugin repositories and Javadoc links. Check test fixtures
+for DNS and HTTP requests. On failure, inspect `target/surefire-reports`
+and `UnknownHost` lines before retrying. Review each host and redirect.
 
 Prefer the wrapper. Without one, install a compatible Maven in `prepare`.
 This example assumes Java 21 with JMODs. Adapt both to the chosen job.
@@ -89,7 +90,11 @@ checks:
 Workers have a synthetic Git baseline. When the build needs the nearest
 version tag, enable `sync.git_describe` only for that check. Use a complete
 checkout with tags. If the checkout is shallow, obtain the history before
-submitting. Never hard-code a version or substitute a different commit.
+submitting. If authorized, run `git fetch --unshallow --tags` in the source
+checkout and confirm HEAD is unchanged. Otherwise report the blocker.
+Never hard-code a version or substitute a different commit. Checks that
+compare branches need real history on the worker. A version string cannot
+supply a merge base. Keep those checks enabled and report missing inputs.
 
 This standalone build example assumes Hatch VCS with the default tag
 pattern and Python 3.12. When building before tests, put the version
@@ -127,8 +132,52 @@ checks:
 
 For setuptools-scm projects with standard tag matching, read the project's
 `[tool.setuptools_scm]` version and local schemes instead of Hatch's raw options.
-Compare the wheel metadata with a full checkout. Custom tag matching, branch
-rules and history-dependent scripts need separate review.
+Custom tag matching, branch rules and history-dependent scripts need separate review.
+
+`sync.git_describe` only writes a file. Tests can pass with a version derived
+from the synthetic commit. With tox, pass the computed version into the
+environment that actually builds the package. For example, for an INI
+test environment that installs one Hatch VCS project with pip:
+
+```sh
+set -eu
+test -n "$version"
+export SETUPTOOLS_SCM_PRETEND_VERSION="$version"
+tox -x 'testenv.pass_env+=SETUPTOOLS_SCM_PRETEND_VERSION' -e "$envname"
+installed=$(".tox/$envname/bin/python" -I -c 'from importlib.metadata import version; import sys; print(version(sys.argv[1]))' "$dist")
+test "$installed" = "$version"
+```
+
+Set `envname` and `dist` for the upstream job and preserve its arguments.
+If tox builds a wheel in `.pkg`, also pass the variable with
+`-x 'testenv:.pkg.pass_env+=SETUPTOOLS_SCM_PRETEND_VERSION'`. Prefer the
+distribution-specific `SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NAME` where the
+backend supports it. A global override can affect other source builds.
+Compare the result with a full checkout.
+
+## Git comparisons
+
+For a public, clean commit with authorized network access, use a separate
+clone for history only. Pin the source and base SHAs from trusted input.
+Verify both refs and the uploaded tracked files before tests. Keep the
+uploaded workspace as the working tree. For example, in `prepare`:
+
+```sh
+set -eu
+history=$(mktemp -d)
+git clone --quiet --no-checkout -- "$PUBLIC_URL" "$history"
+git -C "$history" checkout -q --detach "$SOURCE_SHA"
+test "$(git -C "$history" rev-parse HEAD)" = "$SOURCE_SHA"
+test "$(git -C "$history" rev-parse origin/main)" = "$BASE_SHA"
+git --git-dir="$history/.git" --work-tree="$PWD" diff --quiet --no-ext-diff --no-textconv HEAD --
+git -C "$history" merge-base origin/main HEAD
+```
+
+For the comparison only, export `GIT_DIR="$history/.git" GIT_WORK_TREE="$PWD"`
+and pass both through the test runner. For a tox TOML coverage environment,
+use `tox -x 'env.coverage.pass_env+=GIT_DIR,GIT_WORK_TREE' -e coverage`.
+Adapt the branch and runner to upstream. Stop on mismatches. Never point
+the comparison at HEAD to make it pass.
 
 ## Tests that expect a connection timeout
 
@@ -139,3 +188,30 @@ use `image: ubuntu-24.04-ci-docker` and `docker: true`. Create an isolated bridg
 Choose a small subnet around the fixture, leave its address unused and put
 the gateway elsewhere in the subnet. Keep test egress disabled. This models
 an unanswered connection and cannot provide access to a real private service.
+
+## Rust channels and components
+
+Use the installed compiler for a compatible stable job. Honor numeric pins.
+The image's rustup home is read-only and archive toolchains don't support
+`rustup component add`. For nightly or extra components, install the requested
+toolchain in a private directory. Use `rust: installed` for the bootstrap
+tools so archive binaries don't shadow rustup. Adapt the channel and omit
+unneeded components.
+
+```yaml
+project_id: owner/repo
+network:
+  mode: allowlist
+  allowlist: [index.crates.io, static.crates.io, static.rust-lang.org]
+checks:
+  test:
+    runtime_requirements:
+      rust: installed
+    prepare: |
+      set -eu
+      RUSTUP_HOME=$(mktemp -d)
+      export RUSTUP_HOME RUSTUP_TOOLCHAIN=stable
+      rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src
+      test -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library"
+    command: cargo test
+```

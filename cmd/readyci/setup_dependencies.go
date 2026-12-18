@@ -4,6 +4,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -126,21 +128,95 @@ func setupExecutableRuntimes(executable string) []string {
 func setupCommandHasPythonInstall(root, command string) bool {
 	for _, call := range inspectSetupShell(command).calls {
 		executable := executableShellCommandFromCommand(call)
-		if setupUVRunSyncsProject(root, executable) {
-			return true
-		}
-		args := executable.Args
-		if len(args) < 2 || args[0].Dynamic {
-			continue
-		}
-		if (args[0].Text == "python" || args[0].Text == "python3") && len(args) >= 4 && !args[1].Dynamic && args[1].Text == "-m" && !args[2].Dynamic && args[2].Text == "pip" {
-			args = args[2:]
-		}
-		if (args[0].Text == "pip" || args[0].Text == "pip3") && !args[1].Dynamic && args[1].Text == "install" {
+		if setupPipInstallArgs(executable.Args) != nil || setupUVRunSyncsProject(root, executable) {
 			return true
 		}
 	}
 	return false
+}
+
+func setupPipInstallArgs(args []shellWord) []shellWord {
+	if len(args) >= 4 && !args[0].Dynamic && (args[0].Text == "python" || args[0].Text == "python3") && !args[1].Dynamic && args[1].Text == "-m" && args[2].Text == "pip" {
+		args = args[2:]
+	}
+	if len(args) < 2 || args[0].Dynamic || args[1].Dynamic || (args[0].Text != "pip" && args[0].Text != "pip3") || args[1].Text != "install" {
+		return nil
+	}
+	return args[2:]
+}
+
+var setupLiteralRequirement = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:==[a-zA-Z0-9.*+_-]+)?$`)
+
+// Compare direct requirements only. Stop at options whose arguments could be
+// paths or option values. Never evaluate shell expansions or requirement files.
+func setupPipRequirements(commands []string) []string {
+	var requirements []string
+	for _, command := range commands {
+		for _, call := range inspectSetupShell(command).calls {
+			for _, arg := range setupPipInstallArgs(executableShellCommandFromCommand(call).Args) {
+				if arg.Dynamic || !setupLiteralRequirement.MatchString(arg.Text) {
+					break
+				}
+				requirements = appendUniqueString(requirements, arg.Text)
+			}
+		}
+	}
+	return requirements
+}
+
+// A passing run can cover a different suite if plugins from a second job
+// are installed. Flag only combinations seen across rows but never together.
+func setupPythonJobReview(root, command string, preparation []string) []setupUnresolvedItem {
+	test := strings.TrimSpace(command)
+	if test == "" || !slices.ContainsFunc(preparation, func(s string) bool { return strings.Contains(s, "pip") }) {
+		return nil
+	}
+	if info, err := os.Lstat(filepath.Join(root, ".github")); err != nil || !info.IsDir() {
+		return nil
+	}
+	wanted := setupPipRequirements(preparation)
+	if len(wanted) < 2 {
+		return nil
+	}
+	var seen []string
+	for _, workflow := range scanRepoGitHubActions(root).Workflows {
+		for _, job := range workflow.Jobs {
+			if job.changeJobOrder == 0 || !slices.Contains(job.Commands, test) {
+				continue
+			}
+			have := setupPipRequirements(job.Commands)
+			matches := 0
+			for _, req := range wanted {
+				if slices.Contains(have, req) {
+					seen = appendUniqueString(seen, req)
+					matches++
+				}
+			}
+			if matches == len(wanted) {
+				return nil
+			}
+		}
+	}
+	if len(seen) != len(wanted) {
+		return nil
+	}
+	return []setupUnresolvedItem{{Kind: setupUnresolvedDependencyPreparationUnknown, Subject: "python", Source: ".github/workflows", Detail: "The pip requirements " + strings.Join(wanted, ", ") + " appear in separate upstream jobs or matrix rows. No inspected row uses all of them with this command. Preserve the Python version, dependencies and tests from one row."}}
+}
+
+func setupGitVersionWarning(root string) string {
+	const prefix = "sync.git_describe only writes .git/readyci/git-describe. "
+	const verify = " Verify the installed package or artifact version."
+	if data, ok := setupReadRepositoryFile(root, "pyproject.toml"); ok {
+		sources, _ := setupTOMLRuntimeValues(string(data), []string{"tool.hatch.version"}, "source")
+		if slices.Contains(sources, "vcs") {
+			advice := "Hatch VCS can ignore SETUPTOOLS_SCM_PRETEND_VERSION_FOR_NAME. Scope SETUPTOOLS_SCM_PRETEND_VERSION to this project's build."
+			if importManifestExists(root, ".", "tox.toml") {
+				advice += " For a tox.toml wheel build pass it to the packaging environment with -x 'env_pkg_base.pass_env+=SETUPTOOLS_SCM_PRETEND_VERSION'."
+			}
+			return prefix + advice + verify
+		}
+	}
+	return prefix + "Pass the derived version to the build backend, including inside tox." + verify
 }
 
 // uv run syncs the nearest pyproject.toml at or above its working directory,

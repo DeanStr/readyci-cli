@@ -158,6 +158,13 @@ func splitNUL(out []byte) []string {
 	return values
 }
 
+// CheckGitDescribe validates the current checkout for setup preview. The
+// actual upload always resolves the description again at its pinned revision.
+func CheckGitDescribe(ctx context.Context, root, changeMode string) error {
+	_, err := GitDescribe(ctx, root, gitHead(ctx, root), changeMode)
+	return err
+}
+
 // GitDescribe uses the same pinned revision as the baseline. Untracked files
 // (including a new .readyci.yml) don't make a Git release dirty.
 func GitDescribe(ctx context.Context, root, head, changeMode string) (string, error) {
