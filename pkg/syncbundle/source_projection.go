@@ -118,6 +118,9 @@ func projectManifestEntries(manifest Manifest, policy SourcePolicyBinding) (Mani
 		ChangeMode: manifest.ChangeMode, SourcePolicy: &policy,
 		ReviewedFixtures: append([]ReviewedFixture(nil), policy.ReviewedFixtures...),
 	}
+	if !policy.GitDescribe {
+		projected.Git.Describe = ""
+	}
 	for _, entry := range manifest.Baseline {
 		if SourcePolicyAllowsPath(policy, entry.Path, false) {
 			projected.Baseline = append(projected.Baseline, entry)

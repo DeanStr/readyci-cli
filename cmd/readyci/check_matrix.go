@@ -24,6 +24,7 @@ func watchCheck(plan checkRunPlan, warm []checkRunPlan, token string, interval t
 
 	fingerprint, err := workspaceFingerprint(ctx, workspaceFingerprintOptions{
 		ExcludePatterns: options.SyncExclude, ReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), options.SyncReviewedFixtures...),
+		GitDescribe:      options.SyncGitDescribe,
 		IncludeUntracked: options.IncludeUntracked,
 		ChangeMode:       options.ChangeMode,
 	})
@@ -49,6 +50,7 @@ func watchCheck(plan checkRunPlan, warm []checkRunPlan, token string, interval t
 		case <-ticker.C:
 			next, err := workspaceFingerprint(ctx, workspaceFingerprintOptions{
 				ExcludePatterns: options.SyncExclude, ReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), options.SyncReviewedFixtures...),
+				GitDescribe:      options.SyncGitDescribe,
 				IncludeUntracked: options.IncludeUntracked,
 				ChangeMode:       options.ChangeMode,
 			})

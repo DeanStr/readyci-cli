@@ -106,7 +106,7 @@ func validateSourcePolicyBinding(binding SourcePolicyBinding) error {
 			return fmt.Errorf("source policy scopes are not sorted")
 		}
 	}
-	if binding.IncludeUntracked != normalized.IncludeUntracked || binding.ProjectIgnoreUsed != normalized.ProjectIgnoreUsed {
+	if binding.GitDescribe != normalized.GitDescribe || binding.IncludeUntracked != normalized.IncludeUntracked || binding.ProjectIgnoreUsed != normalized.ProjectIgnoreUsed {
 		return fmt.Errorf("source policy selection is not normalized")
 	}
 	return nil
@@ -193,6 +193,7 @@ func normalizeSourceScopeSet(binding SourcePolicyBinding) (SourcePolicyBinding, 
 	for _, key := range keys {
 		scope := set[key]
 		result.Scopes = append(result.Scopes, scope)
+		result.GitDescribe = result.GitDescribe || scope.GitDescribe
 		includeUntracked = includeUntracked || scope.IncludeUntracked
 		for _, fixture := range scope.ReviewedFixtures {
 			if hash, exists := fixtureHashes[fixture.Path]; exists {

@@ -341,6 +341,7 @@ func resolveLiteralRunPlan(cfg config.ProjectConfig, command string, opts checkR
 		NetworkAllowlist:        allowlist,
 		Docker:                  effectiveDocker,
 		ChangeMode:              opts.Changes,
+		SyncGitDescribe:         cfg.Sync.GitDescribe,
 		SyncExclude:             append([]string(nil), cfg.Sync.Exclude...), SyncReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), cfg.Sync.ReviewedFixtures...),
 		IncludeUntracked: cfg.Sync.IncludeUntracked,
 		CachePaths:       cachePathValues,

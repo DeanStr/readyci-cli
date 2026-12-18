@@ -350,7 +350,11 @@ inherit GitHub's provider default. Runtime cache and network suggestions use man
 selected working directories, plus recognized setup actions. Review the proposed
 allowlist; `--profile strict` keeps network access disabled. Ready CI reconstructs
 Git metadata from a synthetic baseline without original history or tags, so
-checkout depths other than a literal `1` require manual translation. Checkout
+checkout depths other than a literal `1` require manual translation.
+For builds that only need a version, enable `sync.git_describe: true` on
+the check. In a complete checkout with tags, preview `sync.git.describe`
+with `readyci check --dry-run --json NAME`. Read the snapshot-bound result
+from `.git/readyci/git-describe` in the build. The CLI never fetches history. Checkout
 `persist-credentials: false` is supported; checkout credentials are not imported.
 
 Setup prefers root commands. For a single pnpm test with separate `lint` and

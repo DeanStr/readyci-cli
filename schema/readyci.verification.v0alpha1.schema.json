@@ -404,6 +404,7 @@
         "default_exclude_patterns": {"type": "array", "items": {"type": "string"}},
         "default_untracked_exclude_patterns": {"type": "array", "items": {"type": "string"}},
         "reviewed_fixtures": {"type": "array", "items": {"$ref": "#/$defs/reviewedFixture"}, "uniqueItems": true},
+        "git_describe": {"type": "boolean"},
         "include_untracked": {"type": "boolean"},
         "use_project_ignore": {"type": "boolean"},
         "upload_baseline_session_id": {"type": "string", "maxLength": 160},
@@ -445,6 +446,7 @@
             "properties": {"path": {"type": "string"}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
           }
         },
+        "git_describe": {"type": "boolean"},
         "include_untracked": {"type": "boolean"},
         "project_ignore_used": {"const": false}
       }

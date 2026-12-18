@@ -94,7 +94,7 @@ func workflowImportRequirements(workflow repoWorkflowYAML, job repoWorkflowJobYA
 		action, _, _ := strings.Cut(step.Uses, "@")
 		switch action {
 		case "actions/checkout":
-			requirements = append(requirements, "Ready CI reconstructs Git metadata from a synthetic baseline; original commit history and tags are not available.")
+			requirements = append(requirements, "Ready CI reconstructs a synthetic baseline without history or tags. For version-only builds, sync.git_describe supplies .git/readyci/git-describe.")
 			if depth, exists := step.With["fetch-depth"]; exists && !checkoutSingleCommitDepth(depth) {
 				unsupported = append(unsupported, "checkout fetch-depth requires Git history or dynamic configuration; translate history-dependent commands manually")
 			}

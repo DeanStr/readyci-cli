@@ -56,10 +56,10 @@ with a local `--prefix` or a digest-pinned image.
 
 ## Maven
 
-Check JDK profiles and the CI package variant for disabled plugins or tests.
-Check root and module POMs for required plugin repositories and Javadoc links.
-Include redirect hosts in the allowlist. For example, `maven.google.com`
-redirects to `dl.google.com`.
+Check JDK profiles for disabled plugins or tests. If Apache RAT runs, copy
+the repository's license header into the new YAML file. Check parent, root
+and module POMs for plugin repositories and Javadoc links. Allow required
+redirect hosts such as `dl.google.com` for `maven.google.com`.
 
 Prefer the wrapper. Without one, install a compatible Maven in `prepare`.
 This example assumes Java 21 with JMODs. Adapt both to the chosen job.
@@ -83,6 +83,52 @@ checks:
       export PATH="$tools/apache-maven-3.9.11/bin:$PATH"
     command: mvn --batch-mode verify
 ```
+
+## Git versions for Python builds
+
+Workers have a synthetic Git baseline. When the build needs the nearest
+version tag, enable `sync.git_describe` only for that check. Use a complete
+checkout with tags. If the checkout is shallow, obtain the history before
+submitting. Never hard-code a version or substitute a different commit.
+
+This standalone build example assumes Hatch VCS with the default tag
+pattern and Python 3.12. When building before tests, put the version
+calculation and build in `prepare` and keep the upstream test command.
+
+```yaml
+project_id: owner/repo
+network:
+  mode: allowlist
+  allowlist: [pypi.org, files.pythonhosted.org]
+checks:
+  test:
+    sync:
+      git_describe: true
+    runtime_requirements:
+      python: "3.12"
+    prepare: |
+      set -eu
+      python3 -m venv /tmp/readyci-tools
+      . /tmp/readyci-tools/bin/activate
+      python -m pip install uv setuptools-scm==10.3.4
+    command: |
+      set -eu
+      test -s .git/readyci/git-describe
+      version=$(python -I - <<'PYTHON'
+      import tomllib
+      from setuptools_scm import get_version
+      with open("pyproject.toml", "rb") as f:
+          options = tomllib.load(f)["tool"]["hatch"]["version"].get("raw-options", {})
+      print(get_version(scm={"git": {"describe_command": "cat .git/readyci/git-describe"}}, **options))
+      PYTHON
+      )
+      SETUPTOOLS_SCM_PRETEND_VERSION="$version" uv build
+```
+
+For setuptools-scm projects with standard tag matching, read the project's
+`[tool.setuptools_scm]` version and local schemes instead of Hatch's raw options.
+Compare the wheel metadata with a full checkout. Custom tag matching, branch
+rules and history-dependent scripts need separate review.
 
 ## Tests that expect a connection timeout
 

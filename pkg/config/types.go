@@ -31,6 +31,7 @@ type ProjectConfig struct {
 }
 
 type SyncConfig struct {
+	GitDescribe      bool                         `yaml:"git_describe"`
 	IncludeUntracked *bool                        `yaml:"include_untracked"`
 	RespectGitignore *bool                        `yaml:"respect_gitignore"`
 	Exclude          []string                     `yaml:"exclude"`

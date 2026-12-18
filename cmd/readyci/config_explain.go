@@ -31,6 +31,7 @@ type configExplainReport struct {
 	WarmNetworkMode      string                       `json:"warm_network_mode,omitempty"`
 	WarmNetworkAllowlist []string                     `json:"warm_network_allowlist,omitempty"`
 	SyncExclude          []string                     `json:"sync_exclude,omitempty"`
+	SyncGitDescribe      bool                         `json:"sync_git_describe,omitempty"`
 	SyncReviewedFixtures []syncbundle.ReviewedFixture `json:"sync_reviewed_fixtures,omitempty"`
 	IncludeUntracked     bool                         `json:"include_untracked"`
 	AffectedProfiles     []string                     `json:"affected_profiles,omitempty"`
@@ -102,6 +103,7 @@ type configExplainCheckReport struct {
 	NetworkMode             string                       `json:"network_mode,omitempty"`
 	NetworkAllowlist        []string                     `json:"network_allowlist,omitempty"`
 	SyncExclude             []string                     `json:"sync_exclude,omitempty"`
+	SyncGitDescribe         bool                         `json:"sync_git_describe,omitempty"`
 	SyncReviewedFixtures    []syncbundle.ReviewedFixture `json:"sync_reviewed_fixtures,omitempty"`
 	IncludeUntracked        bool                         `json:"include_untracked"`
 	Docker                  bool                         `json:"docker"`
@@ -158,6 +160,7 @@ func buildConfigExplainReport(cfg config.ProjectConfig, configPath string) confi
 		NetworkAllowlist:     append([]string(nil), cfg.Network.Allowlist...),
 		WarmNetworkMode:      cfg.Network.WarmMode,
 		WarmNetworkAllowlist: append([]string(nil), cfg.Network.WarmAllowlist...),
+		SyncGitDescribe:      cfg.Sync.GitDescribe,
 		SyncExclude:          append([]string(nil), cfg.Sync.Exclude...), SyncReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), cfg.Sync.ReviewedFixtures...),
 		IncludeUntracked:    includeUntracked,
 		AffectedProfiles:    profiles,
@@ -211,6 +214,7 @@ func buildConfigExplainReport(cfg config.ProjectConfig, configPath string) confi
 				PrepareCommands: append([]string(nil), check.Prepare...),
 				PostCommands:    append([]string(nil), check.Post...),
 				AlwaysCommands:  append([]string(nil), check.Always...),
+				SyncGitDescribe: syncConfig.GitDescribe,
 				SyncExclude:     append([]string(nil), syncConfig.Exclude...), SyncReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), syncConfig.ReviewedFixtures...),
 				IncludeUntracked:        includeUntrackedValue(syncConfig.IncludeUntracked),
 				Services:                append([]string(nil), check.Services...),
@@ -241,6 +245,7 @@ func buildConfigExplainReport(cfg config.ProjectConfig, configPath string) confi
 			ArtifactPaths:      append([]string(nil), plan.Options.ArtifactPaths...),
 			NetworkMode:        plan.Options.NetworkMode,
 			NetworkAllowlist:   append([]string(nil), plan.Options.NetworkAllowlist...),
+			SyncGitDescribe:    plan.Options.SyncGitDescribe,
 			SyncExclude:        append([]string(nil), plan.Options.SyncExclude...), SyncReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), plan.Options.SyncReviewedFixtures...),
 			IncludeUntracked:        includeUntrackedValue(plan.Options.IncludeUntracked),
 			Docker:                  plan.Options.Docker,
@@ -304,6 +309,9 @@ func printConfigExplainReport(report configExplainReport) {
 	}
 	if len(report.WarmNetworkAllowlist) > 0 {
 		fmt.Printf("warm_network_allowlist: %s\n", strings.Join(report.WarmNetworkAllowlist, ","))
+	}
+	if report.SyncGitDescribe {
+		fmt.Println("sync_git_describe: true")
 	}
 	fmt.Printf("include_untracked: %t\n", report.IncludeUntracked)
 	for _, pattern := range report.SyncExclude {
@@ -416,6 +424,9 @@ func printConfigExplainReport(report configExplainReport) {
 		fmt.Printf("  network_mode: %s\n", check.NetworkMode)
 		if len(check.NetworkAllowlist) > 0 {
 			fmt.Printf("  network_allowlist: %s\n", strings.Join(check.NetworkAllowlist, ","))
+		}
+		if check.SyncGitDescribe {
+			fmt.Println("  sync_git_describe: true")
 		}
 		fmt.Printf("  include_untracked: %t\n", check.IncludeUntracked)
 		for _, pattern := range check.SyncExclude {

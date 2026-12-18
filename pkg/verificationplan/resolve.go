@@ -48,6 +48,7 @@ type RunSpec struct {
 	SecretsRequested         *bool
 	ChangeMode               string
 	SyncExclude              []string
+	SyncGitDescribe          bool
 	SyncReviewedFixtures     []syncbundle.ReviewedFixture
 	IncludeUntracked         *bool
 	CachePaths               []string
@@ -292,6 +293,7 @@ func ResolveCheck(name string, cfg config.ProjectConfig, options ResolveOptions)
 			WorkerSelector:           copyStringMap(workerSelector),
 			ChangeMode:               identity.changes,
 			SyncExclude:              append([]string(nil), syncConfig.Exclude...),
+			SyncGitDescribe:          syncConfig.GitDescribe,
 			SyncReviewedFixtures:     append([]syncbundle.ReviewedFixture(nil), syncConfig.ReviewedFixtures...),
 			IncludeUntracked:         syncConfig.IncludeUntracked,
 			CachePaths:               cache.paths,
@@ -505,6 +507,7 @@ func EffectiveProjectConcurrency(cfg config.ProjectConfig) (string, int, error) 
 // EffectiveSyncConfig merges project and check sync settings.
 func EffectiveSyncConfig(projectSync, checkSync config.SyncConfig) config.SyncConfig {
 	effective := config.SyncConfig{
+		GitDescribe:      projectSync.GitDescribe || checkSync.GitDescribe,
 		IncludeUntracked: projectSync.IncludeUntracked,
 		RespectGitignore: projectSync.RespectGitignore,
 		Exclude:          append([]string(nil), projectSync.Exclude...),

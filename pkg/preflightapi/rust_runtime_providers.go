@@ -79,11 +79,12 @@ func resolveRustToolchain(spec RunSpec, requirements map[string]string, inventor
 		return strings.Join(parts, " and ")
 	}
 	if !runtimeProviderPresent(providers, RustRuntimeProviderCapability()) {
-		return fmt.Errorf("%s; selected image has no matching installed toolchain or approved rust archive provider", describe())
+		return fmt.Errorf("%s; selected image has no matching installed toolchain or approved rust archive provider; installed rust versions %v", describe(), inventory["rust"])
 	}
 	chosen := selectRustArchiveVersion(required)
 	if chosen == "" {
-		return fmt.Errorf("%s; no reviewed rust archive in catalog %s satisfies it", describe(), RustRuntimeCatalogDigest())
+		options := runtimeVersionOptions("rust", inventory["rust"], rustRuntimeCatalog, RustRuntimeDownloadHost, providers, "")
+		return fmt.Errorf("%s; no reviewed rust archive in catalog %s satisfies it; %s", describe(), RustRuntimeCatalogDigest(), options)
 	}
 	if !RuntimePreparationHostAllowed(spec, RustRuntimeDownloadHost) {
 		return fmt.Errorf("%s; "+RuntimeDownloadDenial+"%s", describe(), RustRuntimeDownloadHost)

@@ -223,6 +223,7 @@ type VerificationRecipe struct {
 // recompute whether a completed session still describes the caller's current
 // workspace. It is untrusted input and never grants source-policy authority.
 type VerificationSourceRecipe struct {
+	GitDescribe                     bool                             `json:"git_describe,omitempty"`
 	SourceScopes                    []syncbundle.SourcePolicyBinding `json:"source_scopes,omitempty"`
 	UploadBaselineSessionID         string                           `json:"upload_baseline_session_id,omitempty"`
 	ExcludePatterns                 []string                         `json:"exclude_patterns"`
@@ -889,7 +890,7 @@ func NormalizeVerificationSessionIdentity(req CreateVerificationSessionRequest) 
 	req.Recipe.Source.SourcePolicyDigest = strings.TrimSpace(req.Recipe.Source.SourcePolicyDigest)
 	if len(req.Recipe.Source.SourceScopes) > 0 {
 		binding, scopeErr := syncbundle.NormalizeSourcePolicyBinding(syncbundle.SourcePolicyBinding{Digest: req.Recipe.Source.SourcePolicyDigest, Scopes: req.Recipe.Source.SourceScopes})
-		if scopeErr != nil || len(binding.Scopes) < 2 || req.Recipe.Source.UseProjectIgnore || req.Recipe.Source.UploadBaselineSessionID != "" {
+		if scopeErr != nil || len(binding.Scopes) < 2 || binding.GitDescribe != req.Recipe.Source.GitDescribe || req.Recipe.Source.UseProjectIgnore || req.Recipe.Source.UploadBaselineSessionID != "" {
 			return req, fmt.Errorf("recipe source_scopes require distinct explicit filters, no project ignore and a complete upload")
 		}
 		if req.Recipe.Purpose == ExecutionPurpose {

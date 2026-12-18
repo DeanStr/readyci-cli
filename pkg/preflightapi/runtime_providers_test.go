@@ -222,3 +222,28 @@ func TestGoSDKPartialAvailability(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeRejectionListsWorkerVersions(t *testing.T) {
+	inventory := RuntimeInventory{"node": {"18.12.0"}, "go": {"1.27.4"}}
+	first := GoSDKDisks()[0]
+	for _, tc := range []struct {
+		name         string
+		requirements map[string]string
+		providers    []string
+		want, omit   string
+	}{
+		{"installed only", map[string]string{"node": "16"}, nil, "installed node versions [18.12.0]", "24.15.0"},
+		{"archive requires host", map[string]string{"node": "16"}, []string{NodeRuntimeProviderCapability()}, "node archives at nodejs.org [24.15.0 24.22.2]", RuntimeDownloadDenial},
+		{"one healthy disk", map[string]string{"go": "1.20"}, []string{first.Capability()}, "Go SDK disks [" + GoRuntimeCatalog()[0].Version + "]", GoRuntimeCatalog()[1].Version},
+		{"pnpm node prerequisite", map[string]string{"node": "18.12.0", "pnpm": "11"}, []string{PnpmRuntimeProviderCapability()}, "pnpm archives at registry.npmjs.org [10.33.4 10.34.9 12.", " 11.20.0 12."},
+		{"rust release", map[string]string{"rust": "1.72"}, []string{RustRuntimeProviderCapability()}, "rust archives at static.rust-lang.org [1.88.0 1.90.0", "1.88.0 1.88.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := RunSpec{NetworkMode: "none", RuntimeRequirements: tc.requirements}
+			reasons := RuntimePreparationMismatchReasons(spec, inventory, tc.providers)
+			if len(reasons) != 1 || !strings.Contains(reasons[0], tc.want) || strings.Contains(reasons[0], tc.omit) {
+				t.Fatalf("unexpected rejection: %v", reasons)
+			}
+		})
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/DeanStr/readyci-cli/pkg/syncbundle"
 )
 
 var ErrNotGitRepository = errors.New("not a git repository")
@@ -154,4 +156,39 @@ func splitNUL(out []byte) []string {
 		values = append(values, string(item))
 	}
 	return values
+}
+
+// GitDescribe uses the same pinned revision as the baseline. Untracked files
+// (including a new .readyci.yml) don't make a Git release dirty.
+func GitDescribe(ctx context.Context, root, head, changeMode string) (string, error) {
+	if head == "" {
+		return "", fmt.Errorf("a committed Git HEAD is required")
+	}
+	shallow, err := gitOutput(ctx, root, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(string(shallow)) != "false" {
+		return "", fmt.Errorf("shallow checkout: use a complete checkout with tags (git fetch --unshallow --tags)")
+	}
+	// Versioning tools shorten the object ID themselves. Git's default
+	// abbreviation can truncate their input or vary by checkout.
+	out, err := gitOutput(ctx, root, "describe", "--tags", "--long", "--abbrev="+strconv.Itoa(len(head)), "--match", "*[0-9]*", head)
+	if err != nil {
+		return "", fmt.Errorf("need a reachable version tag in local history (git fetch --tags): %w", err)
+	}
+	description := strings.TrimSuffix(string(out), "\n")
+	args := []string{"diff", "--quiet", "--no-ext-diff", "--no-textconv"}
+	if changeMode == syncbundle.ChangeModeStaged {
+		args = append(args, "--cached")
+	}
+	args = append(args, head, "--")
+	if err := gitReadCommand(ctx, root, args...).Run(); err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			return "", fmt.Errorf("check tracked changes: %w", err)
+		}
+		description += "-dirty"
+	}
+	return description, nil
 }

@@ -8,7 +8,6 @@ import (
 	"github.com/DeanStr/readyci-cli/internal/syncbundlebuild"
 	"github.com/DeanStr/readyci-cli/pkg/config"
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
-	"github.com/DeanStr/readyci-cli/pkg/syncbundle"
 )
 
 func agentPlanCommand(args []string) error {
@@ -99,11 +98,7 @@ func buildAgentPlanReport(apiURL, projectID, checkName, goal, intentFlag, change
 		if err != nil {
 			return agentPlanReport{}, err
 		}
-		build, err := explicitDependencyWarmSessionBuildOptions(warmPlans, targets, syncbundlebuild.BuildOptions{
-			ChangeMode:      plan.Options.ChangeMode,
-			ExcludePatterns: append([]string(nil), plan.Options.SyncExclude...), ReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), plan.Options.SyncReviewedFixtures...),
-			IncludeUntracked: plan.Options.IncludeUntracked,
-		})
+		build, err := explicitDependencyWarmSessionBuildOptions(warmPlans, targets, canonicalVerificationBuildOptions(plan.Options, plan.Options.ChangeMode))
 		if err != nil {
 			return agentPlanReport{}, err
 		}
@@ -129,9 +124,7 @@ func buildAgentPlanReport(apiURL, projectID, checkName, goal, intentFlag, change
 	if err != nil {
 		return agentPlanReport{}, err
 	}
-	build, err := registeredAffectedSessionBuildOptions(append(warmPlans, affectedCheckPlan{Plan: plan}), syncbundlebuild.BuildOptions{
-		ChangeMode: plan.Options.ChangeMode, ExcludePatterns: plan.Options.SyncExclude, ReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), plan.Options.SyncReviewedFixtures...), IncludeUntracked: plan.Options.IncludeUntracked,
-	})
+	build, err := registeredAffectedSessionBuildOptions(append(warmPlans, affectedCheckPlan{Plan: plan}), canonicalVerificationBuildOptions(plan.Options, plan.Options.ChangeMode))
 	if err != nil {
 		return agentPlanReport{}, err
 	}

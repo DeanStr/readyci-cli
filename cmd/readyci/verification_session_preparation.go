@@ -213,9 +213,7 @@ func prepareVerificationSession(ctx context.Context, options verificationSession
 		return preparedVerificationSession{}, err
 	}
 	applyAgentRemoteRunOptionsForIntent(intent, options.RequestSecrets, &plan.Options)
-	prepared.BuildOptions = syncbundlebuild.BuildOptions{
-		ChangeMode: plan.Options.ChangeMode, ExcludePatterns: append([]string(nil), plan.Options.SyncExclude...), ReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), plan.Options.SyncReviewedFixtures...), IncludeUntracked: plan.Options.IncludeUntracked,
-	}
+	prepared.BuildOptions = canonicalVerificationBuildOptions(plan.Options, plan.Options.ChangeMode)
 	if explicitDependencyWarmRequested(cfg, options.CheckName, intent) {
 		targets, targetErr := dependencyWarmTargetsForExplicitCheck(ctx, ".", cfg, loaded.Path, resolve, plan)
 		if targetErr != nil {

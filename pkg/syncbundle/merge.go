@@ -23,6 +23,7 @@ func WriteBaselineBundle(reader io.Reader, writer io.Writer) (Manifest, error) {
 		return Manifest{}, err
 	}
 	baselineBinding := manifest.ContentBinding()
+	baselineBinding.GitDescribe = ""
 	baselineBinding.ReviewedFixtures = ReviewedFixturesInEntries(manifest.ReviewedFixtures, baselineEntries)
 	baselineDigest, err := WorkspaceContentDigest(baselineEntries, nil, nil, baselineBinding)
 	if err != nil {

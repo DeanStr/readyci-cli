@@ -131,6 +131,7 @@ func buildSyncDryRunReport(ctx context.Context, cwd string, cfg config.ProjectCo
 	buildOptions := syncbundlebuild.BuildOptions{
 		ChangeMode:       normalizedChangeMode,
 		ExcludePatterns:  syncConfig.Exclude,
+		GitDescribe:      syncConfig.GitDescribe,
 		IncludeUntracked: syncConfig.IncludeUntracked,
 		ReviewedFixtures: syncConfig.ReviewedFixtures,
 	}
@@ -266,6 +267,9 @@ func printSyncDryRunReport(report syncDryRunReport) {
 	}
 	fmt.Printf("change_mode: %s\n", report.ChangeMode)
 	fmt.Printf("snapshot_digest: %s\n", report.SnapshotDigest)
+	if report.Git.Describe != "" {
+		fmt.Printf("git_describe: %s\n", report.Git.Describe)
+	}
 	fmt.Printf("include_untracked: %t\n", report.IncludeUntracked)
 	fmt.Printf("compressed_bytes: %d\n", report.CompressedBytes)
 	fmt.Printf("expanded_bytes: %d\n", report.ExpandedBytes)

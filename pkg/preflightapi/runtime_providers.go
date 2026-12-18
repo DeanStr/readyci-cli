@@ -191,7 +191,7 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 			return RuntimePreparation{}, err
 		}
 		if !bundled && !runtimeProviderPresent(providers, capability) {
-			return RuntimePreparation{}, fmt.Errorf("runtime %s requires %s; selected image has no matching installed toolchain or approved %s archive provider", name, requirement, name)
+			return RuntimePreparation{}, fmt.Errorf("runtime %s requires %s; selected image has no matching installed toolchain or approved %s archive provider; installed %s versions %v", name, requirement, name, name, inventory[name])
 		}
 		if !bundled && networkErr == nil && !RuntimePreparationHostAllowed(spec, origin) {
 			networkErr = fmt.Errorf("runtime %s requires %s; "+RuntimeDownloadDenial+"%s", name, requirement, origin)
@@ -232,13 +232,14 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 			result.Versions[name] = artifact.Version
 		}
 		if chosen == nil {
+			options := runtimeVersionOptions(name, inventory[name], catalog, origin, providers, result.Versions["node"])
 			if prerequisiteErr != nil {
-				return RuntimePreparation{}, prerequisiteErr
+				return RuntimePreparation{}, fmt.Errorf("%w; %s", prerequisiteErr, options)
 			}
 			if bundled {
-				return RuntimePreparation{}, fmt.Errorf("no available approved Go SDK disk satisfies %s", requirement)
+				return RuntimePreparation{}, fmt.Errorf("no available approved Go SDK disk satisfies %s; %s", requirement, options)
 			}
-			return RuntimePreparation{}, fmt.Errorf("runtime %s requires %s; no reviewed %s archive in catalog %s satisfies its version and integrity", name, requirement, name, catalogDigest)
+			return RuntimePreparation{}, fmt.Errorf("runtime %s requires %s; no reviewed %s archive in catalog %s satisfies its version and integrity; %s", name, requirement, name, catalogDigest, options)
 		}
 		switch name {
 		case "go":
@@ -262,6 +263,34 @@ func ResolveRuntimePreparation(spec RunSpec, inventory RuntimeInventory, provide
 		return RuntimePreparation{}, networkErr
 	}
 	return result, nil
+}
+
+// runtimeVersionOptions describes sources on this worker, not a policy change.
+// Downloads still require the named host. Only advertised disks work offline.
+func runtimeVersionOptions(name string, installed []string, catalog []RuntimeArchive, host string, providers []string, node string) string {
+	source := name + " archives at " + host
+	disks := name == "go" && hasGoDisk(providers)
+	if disks {
+		source = "Go SDK disks"
+	}
+	var versions []string
+	for _, a := range catalog {
+		switch {
+		case disks:
+			disk, ok := GoSDKDiskForArchive(a.SHA256)
+			if !ok || !runtimeProviderPresent(providers, disk.Capability()) {
+				continue
+			}
+		case name == "pnpm":
+			if a.Runtime != "pnpm" || checkPnpmArchiveNode(a.Version, node) != nil {
+				continue
+			}
+		case name == "rust" && a.Runtime != RustRuntimeArchiveKinds[0]:
+			continue
+		}
+		versions = append(versions, a.Version)
+	}
+	return fmt.Sprintf("installed %s versions %v; %s %v", name, installed, source, versions)
 }
 
 func (a RuntimeArchive) matchesRuntime(name, requirement string) bool {

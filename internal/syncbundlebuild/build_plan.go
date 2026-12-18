@@ -88,8 +88,15 @@ func planSource(ctx context.Context, cwd string, options BuildOptions, contentMo
 			Dirty:  gitStatusDirty(ctx, root),
 		},
 	}
+	if options.GitDescribe {
+		manifest.Git.Describe, err = GitDescribe(ctx, root, head, changeMode)
+		if err != nil {
+			return plannedBundle{}, fmt.Errorf("%w: sync.git_describe: %w", ErrUnsupportedRepository, err)
+		}
+	}
 	if strings.TrimSpace(options.SourcePolicyDigest) != "" {
 		binding, bindingErr := syncbundle.NormalizeSourcePolicyBinding(syncbundle.SourcePolicyBinding{
+			GitDescribe:     options.GitDescribe,
 			Scopes:          options.SourceScopes,
 			Digest:          options.SourcePolicyDigest,
 			ExcludePatterns: append([]string(nil), options.ExcludePatterns...),

@@ -56,6 +56,7 @@ func ConfigFieldMetadata() []ConfigField {
 		field(ScopeProject, "services", "services", "Named service definitions available to checks.", ""),
 		field(ScopeProject, "checks", "checks", "Named Ready CI checks.", ""),
 
+		field(ScopeSync, "git_describe", "sync.git_describe", "Include the local Git version description in .git/readyci/git-describe. Requires non-shallow history with a reachable version tag.", "false"),
 		field(ScopeSync, "include_untracked", "sync.include_untracked", "Include untracked workspace files in source bundles.", "true"),
 		field(ScopeSync, "respect_gitignore", "sync.respect_gitignore", "Respect .gitignore when building source bundles.", "true"),
 		field(ScopeSync, "exclude", "sync.exclude", "Additional source bundle exclude globs.", ""),

@@ -42,6 +42,7 @@ func TestBuildSyncDryRunReportUsesCheckChangeModeAndConfigSync(t *testing.T) {
 	}
 	runGitForCLITest(t, "add", ".")
 	runGitForCLITest(t, "commit", "-m", "init")
+	runGitForCLITest(t, "tag", "1.2.3")
 	if err := os.WriteFile("tracked.txt", []byte("changed\n"), 0o644); err != nil {
 		t.Fatalf("change tracked: %v", err)
 	}
@@ -63,6 +64,7 @@ checks:
     command: make staged
     changes: staged
     sync:
+      git_describe: true
       include_untracked: false
       exclude:
         - check-excluded.txt
@@ -91,6 +93,11 @@ checks:
 	if err != nil {
 		t.Fatalf("build dry-run report: %v", err)
 	}
+	opts := canonicalVerificationBuildOptions(plan.Options, "staged")
+	if !verificationSourceRecipe(opts).GitDescribe || !strings.HasPrefix(report.Git.Describe, "1.2.3-0-g") {
+		t.Fatalf("description lost in planning or preview: %+v", report.Git)
+	}
+
 	if report.ConfigPath != configPath || report.CheckName != "staged" || report.ChangeMode != syncbundle.ChangeModeStaged {
 		t.Fatalf("report identity = %+v, want config/check/staged", report)
 	}

@@ -35,7 +35,8 @@ func executionSessionBuildOptions(plans []checkRunPlan, fallback syncbundlebuild
 	for i, plan := range plans {
 		build := canonicalVerificationBuildOptions(plan.Options, options.ChangeMode)
 		scopes[i] = syncbundle.SourcePolicyBinding{
-			Digest: placeholder, ExcludePatterns: append(build.ExcludePatterns, exclusions...),
+			GitDescribe: build.GitDescribe,
+			Digest:      placeholder, ExcludePatterns: append(build.ExcludePatterns, exclusions...),
 			DefaultExcludePatterns: build.DefaultExcludePatterns, DefaultUntrackedExcludePatterns: build.DefaultUntrackedExcludePatterns,
 			ReviewedFixtures: build.ReviewedFixtures, IncludeUntracked: *build.IncludeUntracked,
 		}
@@ -63,7 +64,8 @@ func executionSessionBuildOptions(plans []checkRunPlan, fallback syncbundlebuild
 	}
 	no := false
 	return syncbundlebuild.BuildOptions{
-		ChangeMode: options.ChangeMode, SourceScopes: binding.Scopes, SourcePolicyDigest: binding.Digest,
+		GitDescribe: binding.GitDescribe,
+		ChangeMode:  options.ChangeMode, SourceScopes: binding.Scopes, SourcePolicyDigest: binding.Digest,
 		ExcludePatterns: binding.ExcludePatterns, DefaultExcludePatterns: binding.DefaultExcludePatterns,
 		DefaultUntrackedExcludePatterns: binding.DefaultUntrackedExcludePatterns,
 		ReviewedFixtures:                binding.ReviewedFixtures, IncludeUntracked: &binding.IncludeUntracked,

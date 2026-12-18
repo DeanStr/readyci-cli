@@ -20,6 +20,7 @@ type BuildResult struct {
 }
 
 type BuildOptions struct {
+	GitDescribe bool
 	// SealSourceViews derives requested execution views from the bytes already
 	// retained for packaging. Registered verification derives them on the server.
 	SealSourceViews bool

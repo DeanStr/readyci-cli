@@ -43,6 +43,7 @@ type remoteRunOptions struct {
 	ChangeMode               string
 	SecretsRequested         *bool
 	SyncExclude              []string
+	SyncGitDescribe          bool
 	SyncReviewedFixtures     []syncbundle.ReviewedFixture
 	IncludeUntracked         *bool
 	CachePaths               []string

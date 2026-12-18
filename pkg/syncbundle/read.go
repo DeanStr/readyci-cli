@@ -117,6 +117,9 @@ func validateManifest(manifest Manifest) error {
 	if manifest.Version != FormatVersion {
 		return fmt.Errorf("unsupported bundle format version %d", manifest.Version)
 	}
+	if err := validateGitDescribe(manifest); err != nil {
+		return err
+	}
 	if err := validateSubmodules(manifest); err != nil {
 		return err
 	}

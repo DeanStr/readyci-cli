@@ -53,6 +53,7 @@ func registeredPolicyBuildOptions(
 	includeUntracked := binding.IncludeUntracked
 	return syncbundlebuild.BuildOptions{
 		ChangeMode:                      fallback.ChangeMode,
+		GitDescribe:                     binding.GitDescribe,
 		SourceScopes:                    binding.Scopes,
 		ExcludePatterns:                 append([]string(nil), binding.ExcludePatterns...),
 		DefaultExcludePatterns:          append([]string(nil), binding.DefaultExcludePatterns...),
@@ -75,6 +76,7 @@ func verificationSourceRecipe(options syncbundlebuild.BuildOptions) *preflightap
 		useProjectIgnore = *options.UseProjectIgnore
 	}
 	return &preflightapi.VerificationSourceRecipe{
+		GitDescribe:                     options.GitDescribe,
 		SourceScopes:                    options.SourceScopes,
 		ExcludePatterns:                 append([]string{}, options.ExcludePatterns...),
 		DefaultExcludePatterns:          append([]string{}, options.DefaultExcludePatterns...),
@@ -94,6 +96,7 @@ func verificationSourceBuildOptions(recipe preflightapi.VerificationRecipe) (syn
 	useProjectIgnore := recipe.Source.UseProjectIgnore
 	return syncbundlebuild.BuildOptions{
 		ChangeMode:                      recipe.ChangeMode,
+		GitDescribe:                     recipe.Source.GitDescribe,
 		SourceScopes:                    recipe.Source.SourceScopes,
 		ExcludePatterns:                 append([]string(nil), recipe.Source.ExcludePatterns...),
 		DefaultExcludePatterns:          append([]string{}, recipe.Source.DefaultExcludePatterns...),
@@ -214,6 +217,7 @@ func canonicalVerificationBuildOptions(options remoteRunOptions, changeMode stri
 	}
 	return canonicalBuildOptions(syncbundlebuild.BuildOptions{
 		ChangeMode:      changeMode,
+		GitDescribe:     options.SyncGitDescribe,
 		ExcludePatterns: options.SyncExclude, ReviewedFixtures: append([]syncbundle.ReviewedFixture(nil), options.SyncReviewedFixtures...),
 		IncludeUntracked: &includeUntracked,
 	})
@@ -274,10 +278,11 @@ func verificationBuildOptionsKey(options syncbundlebuild.BuildOptions) string {
 		DefaultUntrackedExcludePatterns []string
 		ReviewedFixtures                []syncbundle.ReviewedFixture
 		SourceScopes                    []syncbundle.SourcePolicyBinding
+		GitDescribe                     bool
 		RequireRegisteredScopes         bool
 	}{options.ChangeMode, includeUntracked, useProjectIgnore, options.SourcePolicyDigest,
 		options.ExcludePatterns, options.DefaultExcludePatterns, options.DefaultUntrackedExcludePatterns,
-		options.ReviewedFixtures, options.SourceScopes, options.RequireRegisteredScopes})
+		options.ReviewedFixtures, options.SourceScopes, options.GitDescribe, options.RequireRegisteredScopes})
 	return string(encoded)
 }
 

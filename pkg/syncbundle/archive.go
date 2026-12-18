@@ -25,6 +25,8 @@ func BaselineContentKey(entries []ArchiveEntry, binding ContentBinding) (string,
 	if len(entries) == 0 && len(binding.Submodules) == 0 {
 		return "", nil
 	}
+	// A description belongs to the final checkout, never the reusable baseline.
+	binding.GitDescribe = ""
 	binding.ReviewedFixtures = ReviewedFixturesInEntries(binding.ReviewedFixtures, entries)
 	digest, err := contentDigest(entries, "baseline")
 	if err != nil {

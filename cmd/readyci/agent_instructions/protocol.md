@@ -13,8 +13,10 @@ and auxiliary jobs separate unless requested.
 If needed, write the check in `.readyci.yml` with the assigned project ID (`READYCI_PROJECT_ID`).
 Preserve that job's full test command, working directory, `runtime_requirements`,
 dependencies, services and minimum network access. Keep tests out of `prepare`.
-Use block mappings. Match the repository's YAML formatter and quote style
-before the first run. Quote numeric versions (`node: "24"` or `node: '24'`).
+For Git-derived versions (hatch-vcs or setuptools-scm), use `sync.git_describe`
+with a complete tagged checkout. See the setup reference when installed.
+Use block mappings. Match existing YAML files' license headers, formatting
+and quote style. Quote numeric versions (`node: "24"` or `node: '24'`).
 Versions like `pnpm: 11.20.0` are already strings.
 
 ```bash

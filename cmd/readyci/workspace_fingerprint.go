@@ -20,6 +20,7 @@ import (
 )
 
 type workspaceFingerprintOptions struct {
+	GitDescribe      bool
 	ExcludePatterns  []string
 	ReviewedFixtures []syncbundle.ReviewedFixture
 	IncludeUntracked *bool
@@ -36,12 +37,21 @@ func workspaceFingerprint(ctx context.Context, optionValues ...workspaceFingerpr
 		return "", err
 	}
 	digest := sha256.New()
-	if err := hashGitOutput(ctx, digest, "head", "rev-parse", "HEAD"); err != nil {
-		return "", err
+	head, err := gitOutput(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
 	}
+	hashSection(digest, "head", []byte(head))
 	repoRoot, err := gitOutput(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --show-toplevel: %w", err)
+	}
+	if options.GitDescribe {
+		description, err := syncbundlebuild.GitDescribe(ctx, repoRoot, head, changeMode)
+		if err != nil {
+			return "", err
+		}
+		hashSection(digest, "git-describe", []byte(description))
 	}
 	filter, err := syncbundlebuild.NewPathFilter(ctx, repoRoot, syncbundlebuild.BuildOptions{
 		ChangeMode:       changeMode,

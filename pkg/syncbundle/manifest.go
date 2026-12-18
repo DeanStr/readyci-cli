@@ -62,6 +62,7 @@ type Manifest struct {
 }
 
 type SourcePolicyBinding struct {
+	GitDescribe bool `json:"git_describe,omitempty"`
 	// Scopes is a canonical set of declared filters. Registered verification
 	// independently authorizes them; ordinary execution does not confer authority. The upload
 	// contains their union; execution receives one exact scope, never the union.
@@ -94,9 +95,10 @@ func NormalizeBaselineKey(value string) (string, error) {
 }
 
 type GitMetadata struct {
-	Branch string `json:"branch,omitempty"`
-	Head   string `json:"head,omitempty"`
-	Dirty  bool   `json:"dirty"`
+	Describe string `json:"describe,omitempty"`
+	Branch   string `json:"branch,omitempty"`
+	Head     string `json:"head,omitempty"`
+	Dirty    bool   `json:"dirty"`
 }
 
 type Entry struct {

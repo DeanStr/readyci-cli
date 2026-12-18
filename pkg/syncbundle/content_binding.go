@@ -10,6 +10,7 @@ import (
 // ContentBinding is source metadata that changes the meaning of otherwise
 // identical file bytes. It is part of every version-3 content identity.
 type ContentBinding struct {
+	GitDescribe      string                `json:"git_describe,omitempty"`
 	SourceScopes     []SourcePolicyBinding `json:"source_scopes,omitempty"`
 	UntrackedFiles   []string              `json:"untracked_files,omitempty"`
 	Submodules       []Submodule           `json:"submodules,omitempty"`
@@ -18,6 +19,7 @@ type ContentBinding struct {
 
 func (manifest Manifest) ContentBinding() ContentBinding {
 	binding := ContentBinding{
+		GitDescribe:      manifest.Git.Describe,
 		Submodules:       manifest.Submodules,
 		ReviewedFixtures: manifest.ReviewedFixtures,
 	}

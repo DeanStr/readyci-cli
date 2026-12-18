@@ -55,6 +55,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "git_describe": {"type": "boolean"},
         "include_untracked": {
           "type": "boolean"
         },
@@ -907,6 +908,7 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "git_describe": {"type": "boolean"},
                 "include_untracked": {
                   "type": "boolean"
                 },

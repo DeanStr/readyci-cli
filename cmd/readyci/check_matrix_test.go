@@ -62,6 +62,31 @@ func TestWorkspaceFingerprintTracksGitAndUntrackedChanges(t *testing.T) {
 	}
 }
 
+func TestWorkspaceFingerprintTracksTagsOnlyWithGitDescribe(t *testing.T) {
+	repo := t.TempDir()
+	runMatrixGitTest(t, repo, "init")
+	runMatrixGitTest(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "baseline")
+	t.Chdir(repo)
+	fingerprint := func(describe bool) string {
+		t.Helper()
+		value, err := workspaceFingerprint(t.Context(), workspaceFingerprintOptions{GitDescribe: describe})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	runMatrixGitTest(t, repo, "tag", "v1.2.3")
+	plain, described := fingerprint(false), fingerprint(true)
+	runMatrixGitTest(t, repo, "tag", "-d", "v1.2.3")
+	runMatrixGitTest(t, repo, "tag", "v1.2.4")
+	if fingerprint(false) != plain {
+		t.Fatal("tag change affected a workspace without git_describe")
+	}
+	if fingerprint(true) == described {
+		t.Fatal("tag change did not invalidate a workspace with git_describe")
+	}
+}
+
 func TestWorkspaceFingerprintHonorsSyncExclusions(t *testing.T) {
 	ctx := context.Background()
 	repo := t.TempDir()
