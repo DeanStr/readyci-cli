@@ -235,7 +235,7 @@ func TestRuntimeRejectionListsWorkerVersions(t *testing.T) {
 		want, omit   string
 	}{
 		{"installed only", map[string]string{"node": "16"}, nil, "installed node versions [18.12.0]", "24.15.0"},
-		{"archive requires host", map[string]string{"node": "16"}, []string{NodeRuntimeProviderCapability()}, "node archives at nodejs.org [24.15.0 24.22.2]", RuntimeDownloadDenial},
+		{"archive requires host", map[string]string{"node": "16"}, []string{NodeRuntimeProviderCapability()}, "node archives at nodejs.org [22.0.0 24.15.0 24.22.2]", RuntimeDownloadDenial},
 		{"one healthy disk", map[string]string{"go": "1.19"}, []string{first.Capability()}, "Go SDK disks [" + GoRuntimeCatalog()[0].Version + "]", GoRuntimeCatalog()[1].Version},
 		{"pnpm node prerequisite", map[string]string{"node": "18.12.0", "pnpm": "11"}, []string{PnpmRuntimeProviderCapability()}, "pnpm archives at registry.npmjs.org [10.33.4 10.34.9 12.", " 11.20.0 12."},
 		{"rust release", map[string]string{"rust": "1.72"}, []string{RustRuntimeProviderCapability()}, "rust archives at static.rust-lang.org [1.88.0 1.90.0", "1.88.0 1.88.0"},

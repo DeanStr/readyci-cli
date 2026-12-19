@@ -31,6 +31,8 @@ readyci check --dry-run --json CHECK
 Review `environment.blockers`, `unresolved` and `warnings` for each job.
 `runtime_status: not_checked` leaves worker availability unknown.
 Check commands, network and `sync.omitted_tracked_files` before upload.
+For an incompatible runtime, compare the advertised versions with upstream
+matrix entries. Repeating an unchanged requirement cannot fix a missing version.
 Resolve blockers, then run `readyci check --json CHECK`.
 Confirm the intended suite ran from executed cases in `readyci runs tests --json RUN_ID`
 or nonzero test counts or passing package results in `readyci runs logs --tail 200 --json RUN_ID`.

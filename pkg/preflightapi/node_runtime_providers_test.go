@@ -21,6 +21,9 @@ func TestApprovedNodeAndPackageManagerPreparationIsPolicyAndIntegrityBound(t *te
 		artifacts    int
 	}{
 		{name: "missing exact Node", requirements: map[string]string{"node": "24.15.0"}, network: "allowlist", hosts: []string{NodeRuntimeDownloadHost}, providers: providers, want: true, artifacts: 1},
+		{name: "Node 22.0 requires its own minor", requirements: map[string]string{"node": "22.0"}, network: "allowlist", hosts: []string{NodeRuntimeDownloadHost}, providers: providers, want: true, artifacts: 1},
+		{name: "Node 22.0 cannot use npm registry alone", requirements: map[string]string{"node": "22.0"}, network: "allowlist", hosts: []string{"registry.npmjs.org"}, providers: providers},
+		{name: "Node 22 prefers installed", requirements: map[string]string{"node": "22"}, network: "none", providers: providers, want: true},
 		{name: "full pnpm distribution integrity", requirements: map[string]string{"pnpm": pin}, network: "allowlist", hosts: []string{PnpmRuntimeDownloadHost}, providers: providers, want: true, artifacts: 1},
 		{name: "pnpm11 minimum Node", requirements: map[string]string{"node": "22.13.0", "pnpm": "11.3.0"}, network: "default", providers: providers, want: true, artifacts: 1},
 		{name: "pnpm11 incompatible Node", requirements: map[string]string{"node": "22.12.0", "pnpm": "11.3.0"}, network: "default", providers: providers},

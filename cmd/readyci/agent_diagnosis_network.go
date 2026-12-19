@@ -122,6 +122,14 @@ func inspectCommandFailures(status, networkMode string, allowlist []string, even
 
 func unreachableHosts(line string) []string {
 	lower := strings.ToLower(line)
+	// Bundler names the compact index separately from the Gemfile source.
+	if rest, ok := strings.CutPrefix(lower, "could not reach host "); ok {
+		name, _, _ := strings.Cut(rest, " ")
+		if host := publicHostname(name); host != "" {
+			return []string{host}
+		}
+		return nil
+	}
 	if !diagnosiscommon.RegistryEgressReachabilityFailureText(lower) && !strings.Contains(lower, "unknownhost") && !strings.Contains(lower, "unknown host") {
 		return nil
 	}
@@ -215,14 +223,16 @@ func scanCommandOutputLines(events []preflightapi.RunEvent, visit func(string)) 
 // A skipped test or a JVM stack frame is a poor edit target. Keep the
 // recorded diagnosis and any concrete test failure intact.
 func refineCommandRepair(repair *agentRepairPacket, hints commandAdvisories) {
-	if repair.Classification != preflightapi.ClassificationTestFailed || repair.FailingTest != "" {
+	if repair.FailingTest != "" {
 		return
 	}
 	summary := repair.Summary
+	testFailed := repair.Classification == preflightapi.ClassificationTestFailed
 	switch {
-	case hints.git != "" && strings.HasPrefix(summary, "SKIPPED "):
+	case testFailed && hints.git != "" && strings.HasPrefix(summary, "SKIPPED "):
 		repair.Summary = "Git could not resolve the comparison range."
-	case hints.maven != "" && hints.frameworkFrame && (strings.HasPrefix(summary, "at ") ||
+	case (testFailed || repair.Classification == preflightapi.ClassificationBuildFailed) &&
+		hints.maven != "" && hints.frameworkFrame && (strings.HasPrefix(summary, "at ") ||
 		strings.Contains(summary, "at java.base/") || strings.Contains(summary, "java.net.")):
 		repair.Summary = hints.maven
 	default:

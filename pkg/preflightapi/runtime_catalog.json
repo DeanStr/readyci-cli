@@ -93,6 +93,16 @@
     ],
     "node_archive_v1": [
       {
+        "version": "22.0.0",
+        "os": "linux",
+        "arch": "amd64",
+        "url": "https://nodejs.org/dist/v22.0.0/node-v22.0.0-linux-x64.tar.gz",
+        "sha256": "74bb0f3a80307c529421c3ed84517b8f543867709f41e53cd73df99e6442af4d",
+        "size_bytes": 50652177,
+        "runtime": "node",
+        "sha512": "a026241ce39efa510af9e686be3a7a518a6d7bddd782ed2380c8bc35daf753c2c2bc69785a2f04f58656f4354998fae1f37d176940f74242253b2df1b37a62cd"
+      },
+      {
         "version": "24.15.0",
         "os": "linux",
         "arch": "amd64",

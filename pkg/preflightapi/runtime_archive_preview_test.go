@@ -21,8 +21,8 @@ func TestBlockedRuntimeArchiveHosts(t *testing.T) {
 		{"installed", map[string]string{"go": "installed", "rust": "installed", "cargo": "1.90.0", "pnpm": "installed"}, nil, nil},
 		{"unavailable", map[string]string{"go": "99", "node": "99", "rust": ">=1.88", "cargo": "99"}, nil, nil},
 		{"integrity", map[string]string{"pnpm": "11.3.0+sha512." + strings.Repeat("0", 128)}, nil, nil},
-		{"incompatible node", map[string]string{"pnpm": "11.20.0", "node": "<22.13"}, nil, nil},
-		{"possible installed node", map[string]string{"pnpm": "11.20.0", "node": "22"}, nil, map[string]string{"pnpm": "registry.npmjs.org"}},
+		{"incompatible node", map[string]string{"pnpm": "11.20.0", "node": "<22.13"}, nil, map[string]string{"node": "nodejs.org"}},
+		{"possible installed node", map[string]string{"pnpm": "11.20.0", "node": "22"}, nil, map[string]string{"node": "nodejs.org", "pnpm": "registry.npmjs.org"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := RunSpec{NetworkMode: "none", RuntimeRequirements: tc.req}

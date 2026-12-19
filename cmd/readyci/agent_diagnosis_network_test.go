@@ -29,6 +29,9 @@ func TestNetworkPolicyAdvisoryNamesUnreachableHostsOutsidePolicy(t *testing.T) {
 		want                  []string
 	}{
 		{"go lookup outside allowlist", "failed", "allowlist", []string{"sum.golang.org"}, stdout(goLookup), []string{"proxy.golang.org"}},
+		{"bundler compact index", "failed", "allowlist", []string{"rubygems.org"}, stdout("Could not reach host index.rubygems.org. Check your network connection and try"), []string{"index.rubygems.org"}},
+		{"bundler index already allowed", "failed", "allowlist", []string{"index.rubygems.org"}, stdout("Could not reach host index.rubygems.org."), nil},
+		{"bundler local mirror", "failed", "allowlist", nil, stdout("Could not reach host gems.internal."), nil},
 		{"timed out", "timed_out", "allowlist", []string{"sum.golang.org"}, stdout(goLookup), []string{"proxy.golang.org"}},
 		{"host already allowed", "failed", "allowlist", []string{"proxy.golang.org"}, stdout(goLookup), nil},
 		{"allowlist entry as URL", "failed", "allowlist", []string{"https://Proxy.Golang.org/"}, stdout(goLookup), nil},
@@ -193,6 +196,24 @@ func TestMavenRepairPrioritizesExplicitErrorsOverPluginNoise(t *testing.T) {
 				t.Fatal("overrode an assertion")
 			}
 		})
+	}
+}
+
+func TestMavenBuildRepairPrioritizesFailedGoal(t *testing.T) {
+	events := []preflightapi.RunEvent{{Type: "stdout", Phase: "command", Data: "java.net.UnknownHostException: spdx.org\n" +
+		"    at org.apache.maven.cli.MavenCli.execute (MavenCli.java:906)\n" +
+		"[ERROR] error: Error fetching URL: https://jakarta.ee/specifications/ (java.net.UnknownHostException: jakarta.ee)\n"}}
+	repair := agentRepairPacket{Classification: "build_failed", PrimaryFile: "MavenCli.java", Summary: "java.net.UnknownHostException: spdx.org"}
+	hints := inspectCommandFailures("failed", "allowlist", nil, events, repair.PrimaryFile)
+	withTest := repair
+	withTest.FailingTest = "InventoryTest"
+	refineCommandRepair(&withTest, hints)
+	if withTest.Summary != repair.Summary || withTest.PrimaryFile != repair.PrimaryFile {
+		t.Fatal("overrode a concrete test failure")
+	}
+	refineCommandRepair(&repair, hints)
+	if !strings.Contains(repair.Summary, "jakarta.ee") || strings.Contains(repair.Summary, "spdx.org") || repair.PrimaryFile != "" || repair.Classification != "build_failed" {
+		t.Fatalf("wrong build repair: %+v", repair)
 	}
 }
 

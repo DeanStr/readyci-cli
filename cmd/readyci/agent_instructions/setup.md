@@ -40,11 +40,21 @@ checks:
 
 - Each job prepares its own runtimes. Warming a package cache does not install
   the SDK for tests. Check download warnings separately for each network policy.
-  Allow only the host needed by that job. Installed tools and offline SDKs need no download.
+  Leave download hosts out for installed tools and worker SDK disks.
 - For pnpm, declare Node and pnpm, preserve integrity pins and invoke pnpm directly.
   A test that downloads pnpm needs `registry.npmjs.org` even with an offline install.
 - When upstream offers equivalent Ruby jobs, the hosted CI image includes Ruby
   3.4. Use the same version for Bundler and tests. Report any matrix substitution.
+  Bundler's public RubyGems source uses both `rubygems.org` and `index.rubygems.org`.
+- Ruby is read-only. If CI requests a RubyGems update, install `rubygems-update`
+  in the job's `GEM_HOME` with the upstream version constraint. Prepend its
+  `lib` directory to `RUBYLIB` and verify `gem --version`. Before `bundle install`,
+  install the matching Bundler so its gem metadata agrees with the loaded code.
+  Use `gem install bundler --version "$(ruby -rbundler/version -e 'puts Bundler::VERSION')" --no-document`.
+  `gem update --system` targets the shared installation.
+- For pip-installed test tools, use `python3 -m venv /tmp/readyci-tools`
+  and `. /tmp/readyci-tools/bin/activate` in `prepare`. The base image
+  can lack the `python` alias before activation.
 
 ## Missing tools
 
@@ -58,9 +68,11 @@ with a local `--prefix` or a digest-pinned image.
 
 Check JDK profiles for disabled plugins or tests. If Apache RAT runs, copy
 the repository's license header into the new YAML file. Check parent, root
-and module POMs for plugin repositories and Javadoc links. Check test fixtures
-for DNS and HTTP requests. On failure, inspect `target/surefire-reports`
-and `UnknownHost` lines before retrying. Review each host and redirect.
+and module POMs for plugin repositories and Javadoc links. Apache Commons
+projects can inherit a link to `jakarta.ee`. Check whether the selected
+job fetches it. Check test fixtures for DNS and HTTP requests. On failure,
+match `UnknownHost` to the failing goal before allowing a host. Optional
+plugins may log DNS errors and continue with cached data.
 
 Prefer the wrapper. Without one, install a compatible Maven in `prepare`.
 This example assumes Java 21 with JMODs. Adapt both to the chosen job.
