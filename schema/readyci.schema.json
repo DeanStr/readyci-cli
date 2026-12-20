@@ -1105,7 +1105,7 @@
                 "candidate": {
                   "type": "string",
                   "minLength": 1,
-                  "description": "List candidate IDs with readyci setup --preview --import github-actions --json --force or readyci setup --preview --import make --json --force. Preview leaves the existing configuration unchanged.",
+                  "description": "List candidate IDs with readyci setup --preview --import github-actions --json or readyci setup --preview --import make --json. Preview leaves the existing configuration unchanged.",
                   "allOf": [
                     {
                       "pattern": "\\S"

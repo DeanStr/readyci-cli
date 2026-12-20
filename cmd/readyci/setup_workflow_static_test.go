@@ -192,3 +192,14 @@ func TestWorkflowImportRejectsARMOrCustomUbuntuLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowExpressionProblemsFollowKeyOrder(t *testing.T) {
+	job := repoWorkflowJobYAML{RunsOn: "ubuntu-latest", Steps: []repoWorkflowStepYAML{{Run: "go test ./..."}}, Env: map[string]any{
+		"ZZ": "${{ github.ref }}",
+		"AA": "${{ secrets.NAME }}",
+	}}
+	_, result := setupWorkflowStaticJob(repoWorkflowYAML{}, job, nil)
+	if len(result.Problems) != 2 || !strings.Contains(result.Problems[0], `context "secrets"`) || !strings.Contains(result.Problems[1], `context "github"`) {
+		t.Fatalf("unstable workflow diagnostics: %v", result.Problems)
+	}
+}

@@ -23,7 +23,7 @@ func TestSetupTranslatesStaticWorkflowRuntimeActions(t *testing.T) {
 			repo := t.TempDir()
 			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: "+tc.action+"\n        with:\n          "+tc.inputs+"\n      - run: "+tc.run+"\n")
 			candidates := setupImportCandidates(repo, "github-actions")
-			if len(candidates) != 1 || len(candidates[0].Unsupported) != 0 || len(candidates[0].AutomaticUnsupported) != 0 {
+			if len(candidates) != 1 || len(candidates[0].Unsupported) != 0 {
 				t.Fatalf("static runtime action requires manual translation: %+v", candidates)
 			}
 			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")

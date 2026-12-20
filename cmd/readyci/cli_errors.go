@@ -269,6 +269,8 @@ func normalizeCodedAPIError(responseErr api.ResponseError, cause error) (cliErro
 		"source_upload_stale_object_removed":            {preflightapi.ClassificationStateConflict, cliExitTemporaryUnavailable, true},
 		"source_upload_validation_active":               {preflightapi.ClassificationStateConflict, cliExitTemporaryUnavailable, true},
 		"project_policy_conflict":                       {preflightapi.ClassificationPreconditionFailed, cliExitAuthOrPolicy, false},
+		"project_deleted":                               {preflightapi.ClassificationPreconditionFailed, cliExitUsageOrConfig, false},
+		"project_has_active_work":                       {preflightapi.ClassificationStateConflict, cliExitUsageOrConfig, false},
 		"privacy_case_conflict":                         {preflightapi.ClassificationStateConflict, cliExitUsageOrConfig, false},
 		"privacy_case_blocked":                          {preflightapi.ClassificationStateConflict, cliExitUsageOrConfig, false},
 		"billing_subscription_required":                 {preflightapi.ClassificationBillingRequired, cliExitAuthOrPolicy, false},
@@ -401,7 +403,7 @@ func invocationSupportsStructuredOutput(args []string) bool {
 		"affected", "groups", "runs", "verify", "sessions", "agent", "artifacts", "fixtures", "check", "admin":
 		return true
 	case "project":
-		return len(args) > 1 && args[1] == "policy"
+		return len(args) > 1 && (args[1] == "policy" || args[1] == "delete")
 	default:
 		return false
 	}
@@ -436,7 +438,7 @@ func knownInvocationSubcommand(root, candidate string) bool {
 		"config":    {"explain": true, "validate": true},
 		"fixtures":  {"update": true},
 		"groups":    {"cancel": true, "latest": true, "logs": true, "status": true},
-		"project":   {"policy": true},
+		"project":   {"delete": true, "policy": true},
 		"runs":      {"artifacts": true, "cancel": true, "explain": true, "latest": true, "logs": true, "rerun": true, "status": true},
 		"sessions":  {"cancel": true, "get": true, "rerun": true, "retry": true, "watch": true},
 	}

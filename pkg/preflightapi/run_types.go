@@ -365,7 +365,6 @@ type RunDetailsResponse struct {
 }
 
 type ListRunsResponse struct {
-	ReadGeneration string       `json:"read_generation"`
 	Runs           []RunSummary `json:"runs"`
 	NextCursor     int64        `json:"next_cursor,omitempty"`
 	NextPageCursor string       `json:"next_page_cursor,omitempty"`
@@ -631,6 +630,24 @@ type DeleteProjectSecretResponse struct {
 	ProjectID string `json:"project_id"`
 	Name      string `json:"name"`
 	Deleted   bool   `json:"deleted"`
+}
+
+// DeleteProjectRequest names the project a second time: ProjectID must equal
+// the project in the request path, so a mistaken path alone deletes nothing.
+type DeleteProjectRequest struct {
+	ProjectID string `json:"project_id"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// DeleteProjectResponse reports a deletion. Deleted is false when the project
+// was already deleted; DeletedAt is then the time of the original deletion and
+// the counts are zero.
+type DeleteProjectResponse struct {
+	ProjectID        string    `json:"project_id"`
+	Deleted          bool      `json:"deleted"`
+	DeletedAt        time.Time `json:"deleted_at"`
+	DeletedSecrets   int       `json:"deleted_secrets"`
+	PurgedCacheLanes int       `json:"purged_cache_lanes"`
 }
 
 type CacheLaneInfo struct {

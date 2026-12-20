@@ -652,7 +652,7 @@ func TestPrepareMustReachCommand(t *testing.T) {
 		want          int
 		steps         bool
 	}{
-		{"jsoup compile exits successfully", "result=0; true || result=$?; exit \"$result\"", 70, false},
+		{"exit with a saved zero status", "result=0; true || result=$?; exit \"$result\"", 70, false},
 		{"early exit before steps", "exit 0", 70, true},
 		{"exec replaces shell", "exec true", 70, false},
 		{"prepare failure", "exit 23", 23, false},

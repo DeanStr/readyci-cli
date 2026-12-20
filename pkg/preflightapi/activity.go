@@ -18,6 +18,5 @@ type ActivityRequest struct {
 
 type ActivityPage struct {
 	Requests       []ActivityRequest `json:"requests"`
-	ReadGeneration string            `json:"read_generation"`
 	NextPageCursor string            `json:"next_page_cursor,omitempty"`
 }

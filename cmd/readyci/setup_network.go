@@ -118,7 +118,7 @@ func describeSetupNetwork(root string, options setupOptions, cfg config.ProjectC
 			runtimes = appendUniqueString(runtimes, runtime)
 		}
 	}
-	review.InferredDependencyAllowlist = detectedDependencyHosts(root, []detectedCheck{{Runtimes: runtimes, Command: strings.Join(commands, "\n")}})
+	review.InferredDependencyAllowlist = detectedDependencyHosts([]detectedCheck{{Runtimes: runtimes, Command: strings.Join(commands, "\n")}})
 	if len(options.NetworkAllowlist) > 0 {
 		review.PolicySource = "explicit_setup_override"
 		review.ExplicitAllowlist = append([]string(nil), options.NetworkAllowlist...)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,12 +153,16 @@ func reconcileSetupEnvironment(options setupOptions, cfg config.ProjectConfig, r
 		}
 	}
 	// A generated runtime pin is not a user's override of the version
-	// files that conflicted when the proposal was built.
+	// files that conflicted when the proposal was built. An item without a
+	// check describes the proposal as a whole.
 	var generated []setupUnresolvedItem
 	for _, item := range report.generatedItems {
-		if item.Check == report.Check {
+		if item.Check == report.Check || item.Check == "" {
 			generated = append(generated, item)
 		}
+	}
+	if plan != nil && report.ProposedConfig == "" {
+		generated = append(generated, setupSavedScopeReview(root, cfg)...)
 	}
 	environment.Unresolved = mergeSetupUnresolved(environment.Unresolved, generated)
 	environment.NetworkReview = describeSetupNetwork(root, options, cfg, report, commands)
@@ -340,9 +345,9 @@ func setupPlanReview(root string, cfg config.ProjectConfig, plan checkRunPlan, s
 		command = setupRuntimeCommandWithEnvironment(command, plan.Options.Env, inherited, env)
 		scoped := command
 		if ctx.DirDynamic {
-			scopeItems = append(scopeItems, setupInspectionReview("runtime working directory is dynamic; configure its scope explicitly"))
+			scopeItems = append(scopeItems, setupInspectionReview(setupDynamicDirectoryNote))
 		}
-		if command != setupPythonVenvPreparation {
+		if !setupGeneratedVenv(command) {
 			if ctx.Errexit {
 				scoped = "set -e\n" + scoped
 			}
@@ -355,7 +360,7 @@ func setupPlanReview(root string, cfg config.ProjectConfig, plan checkRunPlan, s
 		scanShellText(command, ctx, true)
 		if inheritedFunctions && ctx.DirDynamic {
 			// A later scan of this entry alone cannot see earlier definitions.
-			scopeItems = append(scopeItems, setupInspectionReview("runtime working directory is dynamic; configure its scope explicitly"))
+			scopeItems = append(scopeItems, setupInspectionReview(setupDynamicDirectoryNote))
 			scoped = scopedInspectionCommand(command, "", true, false)
 		}
 		commands = append(commands, scoped)
@@ -532,6 +537,27 @@ func setupPlanReview(root string, cfg config.ProjectConfig, plan checkRunPlan, s
 	return commands, inspection.declarations, items
 }
 
+// setupSavedScopeReview returns the scope items of plain setup's proposal for
+// a saved configuration that is still that proposal: the root package.json
+// test script is still unrecognised and the saved checks are the ones setup
+// proposes today. Adding, removing or editing a check answers the item.
+func setupSavedScopeReview(root string, cfg config.ProjectConfig) []setupUnresolvedItem {
+	if _, undetermined := detectedNodeScript(root); undetermined == "" {
+		return nil
+	}
+	proposal, err := setupDetectedProposal(root, "generated", setupOptions{Profile: "remote-ci"})
+	if err != nil || !setupSavedChecksMatch(cfg.Checks, proposal.template) {
+		return nil
+	}
+	var items []setupUnresolvedItem
+	for _, item := range proposal.items {
+		if item.Kind == setupUnresolvedTestScopeUndetermined {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
 // setupImportedWorkflowUnresolved returns what the upstream job a check stands
 // for declares but the check does not apply. Everything else is derived from
 // the check itself. A check names its job in imported_from, whether setup
@@ -554,7 +580,14 @@ func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, name
 	// check below instead of being trusted.
 	for _, candidate := range setupImportCandidates(root, "", nil) {
 		if candidate.ID == imported.Candidate {
-			return setupImportedJobUnresolved(candidate, imported.RuntimePins, requirements, name)
+			items := setupImportedJobUnresolved(candidate, imported.RuntimePins, requirements, name)
+			// The import's review of its command stands while the check
+			// still runs that command. An edited command is the owner's.
+			generated, _ := setupImportedProposal(root, setupOptions{Profile: "remote-ci"}, "generated", candidate)
+			if setupSavedChecksMatch(map[string]config.CheckConfig{setupImportCheckName(candidate): check}, generated) {
+				items = mergeSetupUnresolved(items, setupUnresolvedForCheck(setupImportedCommandReview(candidate), name))
+			}
+			return items
 		}
 	}
 	// The workflow or job is gone, was renamed, no longer looks like a
@@ -563,8 +596,25 @@ func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, name
 	// silent would let a stale or mistyped ID switch the comparison off.
 	return setupUnresolvedForCheck([]setupUnresolvedItem{{
 		Kind: setupUnresolvedUpstreamJobNotFound, Subject: imported.Candidate, Source: "checks." + name + ".imported_from.candidate",
-		Detail: "checks." + name + ".imported_from names " + strconv.Quote(imported.Candidate) + ", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --import github-actions --json --force, or remove imported_from when the check no longer stands for an upstream job.",
+		Detail: "checks." + name + ".imported_from names " + strconv.Quote(imported.Candidate) + ", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --import github-actions --json, or remove imported_from when the check no longer stands for an upstream job.",
 	}}, name)
+}
+
+// setupSavedChecksMatch reports whether the saved checks are the ones in a
+// configuration setup generates today: the same names, each with the same
+// command and steps. Proposal-time review items stand while this holds. Once
+// the owner edits a command, the review no longer describes it.
+func setupSavedChecksMatch(saved map[string]config.CheckConfig, generated string) bool {
+	today, err := config.ParseProjectConfig([]byte(generated), "generated configuration")
+	if err != nil || len(today.Checks) != len(saved) {
+		return false
+	}
+	for name, check := range today.Checks {
+		if other, ok := saved[name]; !ok || !reflect.DeepEqual(other.Command, check.Command) || !reflect.DeepEqual(other.Steps, check.Steps) {
+			return false
+		}
+	}
+	return true
 }
 
 // setupImportedJobUnresolved compares an import candidate's runtime

@@ -40,8 +40,8 @@ func setupWorkflowStaticJob(workflow repoWorkflowYAML, job repoWorkflowJobYAML, 
 			return out
 		case map[string]any:
 			out := make(map[string]any, len(value))
-			for key, entry := range value {
-				out[key] = resolveAny(entry, context)
+			for _, key := range sortedStringMapKeys(value) {
+				out[key] = resolveAny(value[key], context)
 			}
 			return out
 		default:

@@ -626,3 +626,41 @@ func importReportHasNameContaining(report repoImportReport, value string) bool {
 	}
 	return false
 }
+
+func TestMakeInvocationOptionsApplyToAllGoals(t *testing.T) {
+	for command, want := range map[string]string{
+		"make check -C app test":                    "app:check,app:test",
+		"make check -C $dir":                        "",
+		"make -C app -j 4 -f build.mk -- -check":    "app:-check",
+		"make -C app --directory=lib test V=1 test": "app/lib:test",
+		"make -l -C app test":                       "app:test",
+		"make -l 0.1 test":                          "test",
+		"make -I -C test":                           "test",
+	} {
+		var got []string
+		for _, inv := range makeInvocationsFromCommand(command) {
+			got = append(got, inv.Display())
+		}
+		if strings.Join(got, ",") != want {
+			t.Errorf("%q resolved to %v, want %q", command, got, want)
+		}
+	}
+}
+
+func TestSetupMakeFileAndTargetSelection(t *testing.T) {
+	m := repoMakeMap{Files: []string{"app/Makefile", "app/a=b.mk"}, Targets: []repoMakeTarget{{Path: "app/a=b.mk", Name: "-test"}}}
+	for _, command := range []string{"make -C app -fa=b.mk -- -test", "make -C app --file=a=b.mk -- -test"} {
+		if issues := setupWorkflowMakeRequirements(m, []repoWorkflowRunStep{{Command: command}}); len(issues) > 0 {
+			t.Errorf("%q: %v", command, issues)
+		}
+		entries := setupOpaqueEntrypoints(t.TempDir(), []string{command})
+		if len(entries) != 1 || entries[0].Subject != "-test" || entries[0].Source != "app/a=b.mk" {
+			t.Errorf("%q: %+v", command, entries)
+		}
+	}
+	for _, command := range []string{"make -f '' check", "make -f file -f other check", "make check -C $dir", "make -C app -fa=b.mk -- -missing"} {
+		if issues := setupWorkflowMakeRequirements(m, []repoWorkflowRunStep{{Command: command}}); len(issues) == 0 {
+			t.Errorf("%q accepted", command)
+		}
+	}
+}

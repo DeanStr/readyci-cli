@@ -49,10 +49,6 @@ func detectedProjectTemplateWithProfileOptions(cwd, projectID, image string, pro
 	return remoteCIProjectTemplate(projectID, image)
 }
 
-func basicInferredProjectTemplate(cwd, projectID, image string) (string, bool) {
-	return basicDetectedProjectTemplate(cwd, projectID, image, "remote-ci", false)
-}
-
 func basicDetectedProjectTemplate(cwd, projectID, image, profile string, includeStandardHelpers bool) (string, bool) {
 	makeMap, err := setupRootMake(cwd)
 	if err != nil {
@@ -65,7 +61,6 @@ func basicDetectedProjectTemplate(cwd, projectID, image, profile string, include
 type setupRootProposal struct {
 	template string
 	items    []setupUnresolvedItem
-	pnpmTest string
 }
 
 func renderRootProjectTemplate(cwd, projectID, image, profile string, includeStandardHelpers bool, makeMap repoMakeMap) (setupRootProposal, error) {
@@ -94,10 +89,7 @@ func renderRootProjectTemplate(cwd, projectID, image, profile string, includeSta
 		affectedRules = appendDetectedAffectedRule(affectedRules, checkName, "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".cargo/**", "**/*.rs")
 		signals = append(signals, "Cargo.toml -> cargo test --workspace --all-targets")
 	}
-	script, err := detectedNodeScript(cwd)
-	if err != nil {
-		return setupRootProposal{}, err
-	}
+	script, nodeUndetermined := detectedNodeScript(cwd)
 	if script != "" {
 		command := nodeCheckCommand(cwd, script)
 		checkName := uniqueCheckName("node", used)
@@ -140,6 +132,9 @@ func renderRootProjectTemplate(cwd, projectID, image, profile string, includeSta
 		}
 	}
 	if len(checks) == 0 {
+		if nodeUndetermined != "" {
+			return setupRootProposal{}, cliConfigError("configuration required: "+nodeUndetermined+". Specify the test command in .readyci.yml", nil)
+		}
 		return setupRootProposal{}, nil
 	}
 	unmatchedChecks := make(config.CommandList, 0, len(checks))
@@ -176,20 +171,22 @@ func renderRootProjectTemplate(cwd, projectID, image, profile string, includeSta
 		signals = append(signals, "setup helpers -> shell-syntax and ops-config")
 	}
 	var items []setupUnresolvedItem
+	if nodeUndetermined != "" {
+		// The other entrypoints are still proposed. The item belongs to no
+		// check, so it stays in the review whichever check is selected.
+		item := setupUnresolvedItem{
+			Kind: setupUnresolvedTestScopeUndetermined, Subject: "node", Source: "package.json",
+			Detail: nodeUndetermined + ", so no Node check is proposed and the detected checks do not run the Node tests. Write their command as a check in .readyci.yml.",
+		}
+		items = append(items, item)
+		signals = append(signals, item.Note())
+	}
 	for i := range checks {
 		checks[i] = setupPrepareDetectedCheck(cwd, checks[i])
 		items = append(items, checks[i].Unresolved...)
 	}
 
-	proposal := setupRootProposal{template: renderDetectedProjectTemplate(cwd, projectID, image, profile, checks, affectedRules, signals, unmatchedChecks), items: items}
-	// Never replace a multi-check proposal with one package job.
-	if len(checks) == 1 && checks[0].Name == "node" && script == "test" && strings.HasPrefix(checks[0].Command, "pnpm ") {
-		pkg, _ := readNodePackage(cwd)
-		if pkg.Scripts["lint"] != "" && pkg.Scripts["typecheck"] != "" && pkg.Scripts["vitest"] == "" {
-			proposal.pnpmTest = pkg.Scripts["test"]
-		}
-	}
-	return proposal, nil
+	return setupRootProposal{template: renderDetectedProjectTemplate(projectID, image, profile, checks, affectedRules, signals, unmatchedChecks), items: items}, nil
 }
 
 func appendDetectedAffectedRule(rules []config.AffectedRule, check string, paths ...string) []config.AffectedRule {

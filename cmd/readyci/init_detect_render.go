@@ -12,9 +12,9 @@ import (
 
 var detectedSyncExcludes = []string{".npmrc*", "test-results", "tmp"}
 
-func renderDetectedProjectTemplate(root, projectID, image, profile string, checks []detectedCheck, affectedRules []config.AffectedRule, signals []string, unmatchedChecks config.CommandList) string {
+func renderDetectedProjectTemplate(projectID, image, profile string, checks []detectedCheck, affectedRules []config.AffectedRule, signals []string, unmatchedChecks config.CommandList) string {
 	image = strings.TrimSpace(image)
-	networkConfig := detectedNetworkConfig(root, profile, checks)
+	networkConfig := detectedNetworkConfig(profile, checks)
 	imageLine := fmt.Sprintf(`# Uncomment after your worker advertises this image:
 # image: %s
 
@@ -170,18 +170,18 @@ network:
 
 // Generated egress is visible in setup's preview and remains subject to server
 // policy. Unknown project commands get no inferred network access.
-func detectedNetworkConfig(root, profile string, checks []detectedCheck) string {
+func detectedNetworkConfig(profile string, checks []detectedCheck) string {
 	if profile == "strict" {
 		return "  mode: none"
 	}
-	hosts := detectedDependencyHosts(root, checks)
+	hosts := detectedDependencyHosts(checks)
 	if len(hosts) == 0 {
 		return "  mode: none\n  # Add an explicit allowlist if this command fetches dependencies."
 	}
 	return "  mode: allowlist\n  allowlist:\n    - " + strings.Join(hosts, "\n    - ")
 }
 
-func detectedDependencyHosts(root string, checks []detectedCheck) []string {
+func detectedDependencyHosts(checks []detectedCheck) []string {
 	var hosts []string
 	seen := map[string]bool{}
 	for _, check := range checks {
@@ -201,7 +201,7 @@ func detectedDependencyHosts(root string, checks []detectedCheck) []string {
 			case "ruby":
 				selected = append(selected, "rubygems.org", "index.rubygems.org")
 			case "java":
-				selected = append(selected, detectedJavaDependencyHosts(root, check)...)
+				selected = append(selected, detectedJavaDependencyHosts(check)...)
 			}
 		}
 		for _, host := range selected {
@@ -225,32 +225,26 @@ func detectedCheckRuntimes(check detectedCheck) []string {
 // the plugin portal, which redirects artifacts to plugins-artifacts.gradle.org,
 // and the Gradle wrapper downloads its distribution through services.gradle.org,
 // which redirects to GitHub release assets.
-func detectedJavaDependencyHosts(root string, check detectedCheck) []string {
+func detectedJavaDependencyHosts(check detectedCheck) []string {
 	hosts := []string{"repo.maven.apache.org", "repo1.maven.org"}
 	commands := []string{check.Command}
 	for _, step := range check.Steps {
 		commands = append(commands, step.Command)
 	}
-	gradle, wrapper, oracleJavadoc := false, false, false
+	gradle, wrapper := false, false
 	for _, command := range commands {
 		for _, call := range inspectSetupShell(command).calls {
-			executable := executableShellCommandFromCommand(call)
-			args := executable.Args
+			args := executableShellCommandFromCommand(call).Args
 			if len(args) == 0 || args[0].Dynamic {
 				continue
 			}
 			switch filepath.Base(normalizeCommandInvocationToken(args[0].Text)) {
-			case "mvn", "mvnw":
-				oracleJavadoc = oracleJavadoc || setupMavenUsesOracleJavadoc(root, executable)
 			case "gradle":
 				gradle = true
 			case "gradlew":
 				gradle, wrapper = true, true
 			}
 		}
-	}
-	if oracleJavadoc {
-		hosts = append(hosts, "docs.oracle.com")
 	}
 	if gradle {
 		hosts = append(hosts, "plugins.gradle.org", "plugins-artifacts.gradle.org")

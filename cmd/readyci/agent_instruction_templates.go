@@ -32,13 +32,13 @@ var readyCIAdvancedReference string
 func readyCIAgentSkill() string {
 	return `---
 name: readyci-verify
-description: Set up Ready CI for a repository, verify code changes remotely, or diagnose a Ready CI run. Use for Ready CI onboarding and verification requests.
+description: Set up Ready CI for a repository, verify code changes remotely, or diagnose a Ready CI run.
 ---
 
 # Ready CI
 
 ` + readyCIProtocol + `
-For configuration examples or runtime issues, read [setup](references/setup.md).
+See [setup](references/setup.md) for examples and runtime issues, including Maven, Bundler, tox and Rust.
 For retries, session continuity or fixture updates, read [advanced commands](references/advanced.md).
 `
 }

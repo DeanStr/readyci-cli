@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -120,7 +122,7 @@ func workflowImportRequirements(workflow repoWorkflowYAML, job repoWorkflowJobYA
 				"actions/cache":        {"path": true, "key": true, "restore-keys": true},
 				"pnpm/action-setup":    {"version": true, "run_install": true},
 			}
-			for key := range step.With {
+			for _, key := range slices.Sorted(maps.Keys(step.With)) {
 				if !allowed[action][key] {
 					unsupported = append(unsupported, action+" input "+key+" requires manual translation")
 				}
@@ -152,7 +154,8 @@ func workflowImportRequirements(workflow repoWorkflowYAML, job repoWorkflowJobYA
 			// Project pins take priority in setup-jup, so the repository's own
 			// runtime declarations are the requirement. An explicit Node selector,
 			// install arguments or another project directory are not translated.
-			for key, value := range step.With {
+			for _, key := range slices.Sorted(maps.Keys(step.With)) {
+				value := step.With[key]
 				switch key {
 				case "jup-version", "package-managers", "cache", "cache-dependencies":
 				case "install":
@@ -172,7 +175,7 @@ func workflowImportRequirements(workflow repoWorkflowYAML, job repoWorkflowJobYA
 			// The runner image provides uv. Cache inputs cannot change what runs;
 			// a uv or Python selector, an activated environment or another project
 			// directory would, so they are not translated.
-			for key := range step.With {
+			for _, key := range slices.Sorted(maps.Keys(step.With)) {
 				switch key {
 				case "enable-cache", "cache-dependency-glob", "cache-suffix", "prune-cache", "ignore-nothing-to-cache":
 				default:
@@ -335,7 +338,7 @@ func setupImportedProposal(root string, options setupOptions, projectID string, 
 	signals = append(signals, setupUnresolvedNotes(candidate.Unresolved)...)
 	// Requirements include runtime notes, user pins and omitted workflow steps.
 	signals = append(signals, candidate.Requirements...)
-	return renderDetectedProjectTemplate(root, projectID, options.Image, options.Profile, []detectedCheck{check}, nil, signals, config.CommandList(nil)), check.Unresolved
+	return renderDetectedProjectTemplate(projectID, options.Image, options.Profile, []detectedCheck{check}, nil, signals, config.CommandList(nil)), check.Unresolved
 }
 
 func setupImportCheckName(candidate repoImportCandidate) string {
@@ -352,13 +355,15 @@ func setupImportCheckName(candidate repoImportCandidate) string {
 // numeric policy only and records the candidate and runtime pins it came from,
 // so a later preview can re-read those selectors.
 func setupImportedCheck(root string, candidate repoImportCandidate) detectedCheck {
-	return setupPrepareDetectedCheck(root, detectedCheck{
+	check := setupPrepareDetectedCheck(root, detectedCheck{
 		Name: setupImportCheckName(candidate), Command: candidate.Command, Steps: importedWorkflowSteps(candidate.RunSteps),
 		Prepare: append([]string(nil), candidate.Prepare...),
 		Timeout: defaultString(candidate.Timeout, "20m"), Runtimes: setupImportManifestRuntimes(root, candidate),
 		RuntimeRequirements: candidate.RuntimeRequirements, RustTargetPaths: setupImportRustTargetPaths(root, candidate),
 		ImportedFrom: &config.CheckImportConfig{Candidate: candidate.ID, RuntimePins: copyStringMap(candidate.RuntimePins)},
 	}, candidate.Runtimes...)
+	check.Unresolved = mergeSetupUnresolved(check.Unresolved, setupUnresolvedForCheck(setupImportedCommandReview(candidate), check.Name))
+	return check
 }
 
 // setupJavaActionBuild checks that setup-java requests a JDK build the image's

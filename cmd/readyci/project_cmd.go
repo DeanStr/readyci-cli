@@ -20,7 +20,7 @@ import (
 func projectCommand(args []string) error {
 	if len(args) == 0 {
 		printUsage()
-		return cliConfigError("usage: readyci project <get|set|policy> [--project PROJECT]", nil)
+		return cliConfigError("usage: readyci project <get|set|policy|delete> [--project PROJECT]", nil)
 	}
 	switch args[0] {
 	case "get":
@@ -29,6 +29,8 @@ func projectCommand(args []string) error {
 		return projectSetCommand(args[1:])
 	case "policy":
 		return projectPolicyCommand(args[1:])
+	case "delete":
+		return projectDeleteCommand(args[1:])
 	default:
 		printUsage()
 		return cliConfigError(fmt.Sprintf("unknown project command %q", args[0]), nil)

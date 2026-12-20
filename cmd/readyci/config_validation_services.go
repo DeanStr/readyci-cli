@@ -4,7 +4,7 @@ import (
 	"sort"
 )
 
-func sortedStringMapKeys(values map[string]string) []string {
+func sortedStringMapKeys[V any](values map[string]V) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)

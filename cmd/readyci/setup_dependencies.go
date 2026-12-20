@@ -13,6 +13,13 @@ import (
 
 const setupPythonVenvPreparation = `__readyci_venv=$(mktemp -d "${TMPDIR:-/tmp}/readyci-venv.XXXXXXXX") && python3 -m venv "$__readyci_venv" && export VIRTUAL_ENV="$__readyci_venv" && export PATH="$VIRTUAL_ENV/bin:$PATH"`
 
+// setupGeneratedVenv reports whether a prepare entry is the virtual environment
+// setup generates. It uses the Python the check already selected and belongs
+// to no project of its own, so runtime inspection passes over it.
+func setupGeneratedVenv(command string) bool {
+	return command == setupPythonVenvPreparation
+}
+
 func setupPrepareDetectedCheck(root string, check detectedCheck, actionRuntimes ...string) detectedCheck {
 	for _, runtime := range setupCommandRuntimes(root, check.Command) {
 		check.Runtimes = appendUniqueString(check.Runtimes, runtime)
@@ -42,11 +49,11 @@ func setupPrepareDetectedCheck(root string, check detectedCheck, actionRuntimes 
 // item. Other explicit preparation or a dependency check is the repository's
 // own choice and is not second-guessed.
 func setupPythonDependencyReview(root string, tests, preparation []string, dependencyCheck bool) []setupUnresolvedItem {
-	if dependencyCheck || !containsString(preparation, setupPythonVenvPreparation) {
+	if dependencyCheck || !slices.ContainsFunc(preparation, setupGeneratedVenv) {
 		return nil
 	}
 	for _, command := range preparation {
-		if command != setupPythonVenvPreparation && command != "" {
+		if !setupGeneratedVenv(command) && command != "" {
 			return nil
 		}
 	}
@@ -251,33 +258,6 @@ func setupReadRepositoryFile(root, path string) ([]byte, bool) {
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, setupRuntimeDeclarationLimit+1))
 	return data, err == nil && len(data) <= setupRuntimeDeclarationLimit
-}
-
-// Make runs its recipes in its own working directory. Setup treats a Make
-// invocation as an opaque harness there, resolving only a static -C option.
-func setupMakeWorkingDirectory(directory string, args []shellWord) (string, bool) {
-	for i := 0; i < len(args); i++ {
-		if args[i].Dynamic {
-			if makeDynamicDirectoryOption(args[i].Text) {
-				return "", false
-			}
-			continue
-		}
-		value, ok := makeInlineDirectoryValue(args[i].Text)
-		if !ok && makeOptionValueKind(args[i].Text) == "directory" {
-			if i+1 >= len(args) || args[i+1].Dynamic {
-				return "", false
-			}
-			i++
-			value, ok = args[i].Text, true
-		}
-		if ok {
-			if directory, ok = resolveMakeDir(directory, value); !ok {
-				return "", false
-			}
-		}
-	}
-	return defaultString(directory, "."), true
 }
 
 // pnpm also accepts its recursive option as a dispatch subcommand.

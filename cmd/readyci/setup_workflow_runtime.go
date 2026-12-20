@@ -43,7 +43,8 @@ func setupWorkflowRuntimeRequirements(root string, job repoWorkflowJobYAML, runt
 		if !setupSupportedRuntimeAction(action) {
 			continue
 		}
-		for key, value := range step.With {
+		for _, key := range sortedStringMapKeys(step.With) {
+			value := step.With[key]
 			if strings.Contains(fmt.Sprint(value), "${{") {
 				problems = append(problems, action+" input "+key+" is dynamic and requires explicit translation")
 			}

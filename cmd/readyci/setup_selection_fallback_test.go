@@ -2,7 +2,6 @@ package main
 
 import (
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,8 +9,8 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/config"
 )
 
-// Ordinary repository shapes must keep a first-run check. Upstream jobs that
-// setup cannot import are reported, never claimed as covered.
+// A detected root entrypoint is proposed whatever the workflows contain.
+// Upstream jobs stay outside its scope and are reported, never claimed as covered.
 func TestSetupSelectionKeepsFirstRunCheckForCommonWorkflowShapes(t *testing.T) {
 	for _, workflow := range []string{
 		"jobs: [malformed",
@@ -32,15 +31,6 @@ func TestSetupSelectionKeepsFirstRunCheckForCommonWorkflowShapes(t *testing.T) {
 		if err != nil || inferred != template || !reflect.DeepEqual(warnings, []string{setupLocalScope}) {
 			t.Fatalf("inferred=%s warnings=%v err=%v", inferred, warnings, err)
 		}
-	}
-}
-
-func TestSetupSelectionWithoutLanguageDefaultStillRequiresConfiguration(t *testing.T) {
-	repo := t.TempDir()
-	writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        go: ['1.24', '1.25']\n    steps:\n      - run: go test ./...\n")
-	template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
-	if err == nil || template != "" || !strings.Contains(err.Error(), "configuration required") || !strings.Contains(err.Error(), "--import github-actions") {
-		t.Fatalf("matrix without language default was guessed: %q %v", template, err)
 	}
 }
 

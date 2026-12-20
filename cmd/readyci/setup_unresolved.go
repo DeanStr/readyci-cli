@@ -22,6 +22,8 @@ const (
 	setupUnresolvedDependencyPlacement          = "dependency_placement_unconfirmed"
 	setupUnresolvedPackageConfigExcluded        = "package_config_excluded"
 	setupUnresolvedUpstreamJobNotFound          = "upstream_job_not_found"
+	setupUnresolvedTestScopeUndetermined        = "test_scope_undetermined"
+	setupUnresolvedImportedCommandReview        = "imported_command_review"
 )
 
 // setupUnresolvedItem is the single source of each setup review note: the
@@ -46,8 +48,10 @@ func (item setupUnresolvedItem) Note() string {
 		return "Upload review: " + item.Detail
 	case setupUnresolvedDependencyPreparationUnknown, setupUnresolvedDependencyPlacement:
 		return "Preparation review: " + item.Detail
-	case setupUnresolvedUpstreamJobNotFound:
+	case setupUnresolvedUpstreamJobNotFound, setupUnresolvedImportedCommandReview:
 		return "Import review: " + item.Detail
+	case setupUnresolvedTestScopeUndetermined:
+		return "Scope review: " + item.Detail
 	}
 	return "Runtime review: " + item.Detail
 }
@@ -138,6 +142,11 @@ func setupInspectionReview(warning string) setupUnresolvedItem {
 	}
 }
 
+// setupDynamicDirectoryNote covers every command whose directory setup cannot
+// follow. The usual cause is a cd on a line of its own: Bash does not check it
+// unless errexit is set, so the commands after it may run somewhere else.
+const setupDynamicDirectoryNote = "runtime working directory is dynamic; join a cd and the commands after it with && or start the command with set -e, or configure its scope explicitly"
+
 const setupOpaqueEntrypointRemedy = "; the runtimes and dependency preparation it needs are unconfirmed until the first run produces test feedback. Add runtime_requirements for the runtimes it needs, and prepare: commands or a dependency_check for explicit dependency preparation."
 
 // setupOpaqueEntrypoints reports selected test commands whose contents setup
@@ -148,7 +157,7 @@ func setupOpaqueEntrypoints(root string, commands []string) []setupUnresolvedIte
 	var items []setupUnresolvedItem
 	entries, _ := new(setupRuntimeInspection).runtimeCommands(root, commands)
 	for _, entry := range entries {
-		if !entry.InferRuntimes || entry.Command == setupPythonVenvPreparation {
+		if !entry.InferRuntimes || setupGeneratedVenv(entry.Command) {
 			continue // Conditional lifecycle hooks are not entrypoints.
 		}
 		for _, call := range entry.shell.calls {
@@ -209,73 +218,15 @@ func setupShellScriptArgument(directory string, args []shellWord) (string, bool)
 }
 
 func setupOpaqueMakeEntrypoints(root, directory string, args []shellWord) []setupUnresolvedItem {
-	file, targets, dynamic := "", []string(nil), false
-	for i := 0; i < len(args); i++ {
-		if args[i].Dynamic {
-			if makeDynamicDirectoryOption(args[i].Text) {
-				return nil
-			}
-			dynamic = true
-			continue
-		}
-		value := args[i].Text
-		if value == "--" {
-			continue
-		}
-		if !strings.HasPrefix(value, "-") {
-			if !strings.Contains(value, "=") {
-				targets = appendUniqueString(targets, value)
-			}
-			continue
-		}
-		if inline, ok := makeInlineDirectoryValue(value); ok {
-			if directory, ok = resolveMakeDir(directory, inline); !ok {
-				return nil
-			}
-			continue
-		}
-		if name, inline, ok := strings.Cut(value, "="); ok && (name == "--file" || name == "--makefile") {
-			file = inline
-			continue
-		}
-		if strings.HasPrefix(value, "-f") && len(value) > len("-f") && !strings.HasPrefix(value, "--") {
-			file = strings.TrimPrefix(value, "-f")
-			continue
-		}
-		if value == "-j" || value == "--jobs" {
-			if i+1 < len(args) && !args[i+1].Dynamic && makeStaticJobCount(args[i+1].Text) {
-				i++
-			}
-			continue
-		}
-		switch makeOptionValueKind(value) {
-		case "directory":
-			if i+1 >= len(args) || args[i+1].Dynamic {
-				return nil
-			}
-			i++
-			var ok bool
-			if directory, ok = resolveMakeDir(directory, args[i].Text); !ok {
-				return nil
-			}
-		case "value":
-			if i+1 >= len(args) {
-				continue
-			}
-			i++
-			if value == "-f" || value == "--file" || value == "--makefile" {
-				if args[i].Dynamic {
-					file = "(dynamic Makefile)"
-				} else {
-					file = args[i].Text
-				}
-			}
-		}
+	invocation, ok := parseMakeArguments(directory, args)
+	if !ok {
+		return nil
 	}
-	path := setupMakeEntrypointFile(root, directory, file)
+	path := setupMakeEntrypointFile(root, invocation.dir, invocation.file)
+	targets := invocation.targets
 	if len(targets) == 0 {
 		subject := "default goal"
-		if dynamic {
+		if invocation.unresolved {
 			subject = "dynamic target"
 		}
 		targets = []string{subject}
@@ -299,7 +250,7 @@ func setupOpaqueMakeEntrypoints(root, directory string, args []shellWord) []setu
 func setupMakeEntrypointFile(root, directory, file string) string {
 	if file == "" {
 		file = "Makefile"
-		for _, name := range []string{"GNUmakefile", "makefile", "Makefile"} {
+		for _, name := range defaultMakefiles {
 			if _, err := os.Lstat(filepath.Join(root, directory, name)); err == nil {
 				file = name
 				break

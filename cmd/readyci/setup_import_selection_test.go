@@ -5,6 +5,11 @@ import (
 	"testing"
 )
 
+func setupDetectedTemplate(root, projectID string, options setupOptions) (string, error) {
+	proposal, err := setupDetectedProposal(root, projectID, options)
+	return proposal.template, err
+}
+
 func explicitTestTemplate(root, id string) (string, error) {
 	report, err := proposeSetupConfig(root, "fixture", setupOptions{Detect: true, Profile: "remote-ci", ImportCandidate: id})
 	return report.ProposedConfig, err

@@ -26,7 +26,7 @@ func (inspection *setupRuntimeInspection) declarationScopes(root string, command
 		if strings.Contains(entry.Command, "YARN_RC_FILENAME") {
 			inspection.yarnConfigOverride = true
 		}
-		if entry.InferRuntimes && entry.Command != setupPythonVenvPreparation {
+		if entry.InferRuntimes && !setupGeneratedVenv(entry.Command) {
 			for _, runtime := range entry.shell.runtimes() {
 				active[runtime] = true
 			}
@@ -93,7 +93,7 @@ func (inspection *setupRuntimeInspection) declarationScopes(root string, command
 			recordYarnDirectory(entry.Origin, entry.YarnDirectory)
 		}
 		command := entry.Command
-		if command == setupPythonVenvPreparation {
+		if setupGeneratedVenv(command) {
 			// This generated bootstrap uses the already selected Python; it does
 			// not make the repository root an additional Python project.
 			continue
@@ -112,7 +112,7 @@ func (inspection *setupRuntimeInspection) declarationScopes(root string, command
 				}
 			}
 			if invocation.DirDynamic {
-				warnings = append(warnings, "runtime working directory is dynamic; configure its scope explicitly")
+				warnings = append(warnings, setupDynamicDirectoryNote)
 				continue
 			}
 			directory := defaultString(invocation.Dir, ".")
@@ -140,8 +140,8 @@ func (inspection *setupRuntimeInspection) declarationScopes(root string, command
 			case "make", "gmake":
 				// Recipes are not evaluated. Active runtimes may run anywhere
 				// below Make's working directory.
-				if makeDirectory, ok := setupMakeWorkingDirectory(directory, args[1:]); ok {
-					opaqueDirectories = appendUniqueString(opaqueDirectories, makeDirectory)
+				if invocation, ok := parseMakeArguments(directory, args[1:]); ok {
+					opaqueDirectories = appendUniqueString(opaqueDirectories, defaultString(invocation.dir, "."))
 				} else {
 					warnings = append(warnings, "Make working directory is dynamic or outside the repository; runtime declarations for its recipes were not inspected")
 				}
@@ -227,7 +227,7 @@ func (inspection *setupRuntimeInspection) declarationScopes(root string, command
 // Preserve package-selection environment for static inspection only. Other
 // values cannot affect package directory selection and need no projection.
 func setupRuntimeCommandWithEnvironment(command string, environments ...map[string]string) string {
-	if command == "" || command == setupPythonVenvPreparation {
+	if command == "" || setupGeneratedVenv(command) {
 		return command
 	}
 	values := map[string]string{}

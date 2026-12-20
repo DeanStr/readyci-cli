@@ -42,7 +42,7 @@ func setupWorkflowMatrixVariants(workflow repoWorkflowYAML, job repoWorkflowJobY
 	if err != nil {
 		return nil, []string{"matrix strategy must be a static mapping"}
 	}
-	for _, key := range setupWorkflowSortedNodeKeys(strategy) {
+	for _, key := range sortedStringMapKeys(strategy) {
 		value := strategy[key]
 		switch key {
 		case "matrix":
@@ -107,7 +107,7 @@ func setupWorkflowMatrixVariants(workflow repoWorkflowYAML, job repoWorkflowJobY
 			if problem != nil {
 				return nil, []string{problem.Error()}
 			}
-			if err := registerNames(setupWorkflowSortedMatrixKeys(values)); err != nil {
+			if err := registerNames(sortedStringMapKeys(values)); err != nil {
 				return nil, []string{err.Error()}
 			}
 			includes = append(includes, values)
@@ -165,10 +165,11 @@ func setupWorkflowMatrixVariants(workflow repoWorkflowYAML, job repoWorkflowJobY
 				if problem != nil {
 					return nil, []string{problem.Error()}
 				}
-				if err := registerNames(setupWorkflowSortedMatrixKeys(match)); err != nil {
+				keys := sortedStringMapKeys(match)
+				if err := registerNames(keys); err != nil {
 					return nil, []string{err.Error()}
 				}
-				for _, key := range setupWorkflowSortedMatrixKeys(match) {
+				for _, key := range keys {
 					if _, exists := values[key]; !exists {
 						return nil, []string{"matrix exclude references unknown axis " + key}
 					}
@@ -287,7 +288,7 @@ func setupWorkflowMatrixRow(node *yaml.Node) (map[string]setupWorkflowMatrixScal
 		return nil, fmt.Errorf("matrix rows must be non-empty static scalar mappings")
 	}
 	out := map[string]setupWorkflowMatrixScalar{}
-	for _, key := range setupWorkflowSortedNodeKeys(fields) {
+	for _, key := range sortedStringMapKeys(fields) {
 		value := fields[key]
 		if !setupWorkflowMatrixKey.MatchString(key) {
 			return nil, fmt.Errorf("matrix row keys must be static identifiers")
@@ -317,24 +318,6 @@ func setupWorkflowNodeMap(node *yaml.Node) (map[string]*yaml.Node, error) {
 		out[key.Value] = node.Content[i+1]
 	}
 	return out, nil
-}
-
-func setupWorkflowSortedNodeKeys(fields map[string]*yaml.Node) []string {
-	keys := make([]string, 0, len(fields))
-	for key := range fields {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-func setupWorkflowSortedMatrixKeys(fields map[string]setupWorkflowMatrixScalar) []string {
-	keys := make([]string, 0, len(fields))
-	for key := range fields {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 func setupWorkflowUnknownFields(node *yaml.Node, scope string, allowed ...string) []string {

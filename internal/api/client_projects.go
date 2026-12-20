@@ -108,6 +108,12 @@ func (c *Client) DeleteProjectSecret(ctx context.Context, projectID, name, reaso
 	return deleteJSONResponse[preflightapi.DeleteProjectSecretResponse](ctx, c, "/v1/projects/"+url.PathEscape(projectID)+"/secrets/"+url.PathEscape(name), preflightapi.DeleteProjectSecretRequest{Reason: reason})
 }
 
+// DeleteProject sends the project ID in the path and again in the body; the
+// service refuses a request whose two IDs differ.
+func (c *Client) DeleteProject(ctx context.Context, projectID, reason string) (preflightapi.DeleteProjectResponse, error) {
+	return deleteJSONResponse[preflightapi.DeleteProjectResponse](ctx, c, "/v1/projects/"+url.PathEscape(projectID), preflightapi.DeleteProjectRequest{ProjectID: projectID, Reason: reason})
+}
+
 func (c *Client) AccountUsage(ctx context.Context) (preflightapi.AccountUsageResponse, error) {
 	return getJSON[preflightapi.AccountUsageResponse](ctx, c, "/v1/account")
 }

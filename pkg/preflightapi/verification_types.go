@@ -709,7 +709,6 @@ type VerificationSessionSummary struct {
 }
 
 type ListVerificationSessionsResponse struct {
-	ReadGeneration string                       `json:"read_generation"`
 	Sessions       []VerificationSessionSummary `json:"sessions"`
 	NextPageCursor string                       `json:"next_page_cursor,omitempty"`
 	HasMore        bool                         `json:"has_more"`

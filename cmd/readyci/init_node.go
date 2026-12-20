@@ -12,13 +12,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func detectedNodeScript(cwd string) (string, error) {
+// detectedNodeScript returns the root package.json script that runs the tests,
+// or why the Node test scope cannot be determined.
+func detectedNodeScript(cwd string) (script, undetermined string) {
 	pkg, ok := readNodePackage(cwd)
 	if !ok {
 		if _, err := os.Lstat(filepath.Join(cwd, "package.json")); os.IsNotExist(err) {
-			return "", nil
+			return "", ""
 		}
-		return "", cliConfigError("configuration required: cannot inspect root package.json. Specify the test command in .readyci.yml", nil)
+		return "", "cannot inspect root package.json"
 	}
 	// Never replace an ambiguous test suite with a narrower script.
 	for _, name := range []string{"test", "test:ci", "test:unit", "check"} {
@@ -28,11 +30,11 @@ func detectedNodeScript(cwd string) (string, error) {
 				continue
 			}
 		} else if conventionalNodeTest(body, pkg.Scripts) {
-			return name, nil
+			return name, ""
 		}
-		return "", cliConfigError("configuration required: cannot determine test scope for package.json scripts."+name+". Specify the test command in .readyci.yml", nil)
+		return "", "cannot determine test scope for package.json scripts." + name
 	}
-	return "", nil
+	return "", ""
 }
 
 // Match complete literal commands. Delegation, shell control flow and runner

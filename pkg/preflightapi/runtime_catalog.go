@@ -21,8 +21,12 @@ var runtimeCatalogData []byte
 
 const runtimeCatalogSchema = "readyci.runtime_catalog.v1"
 
-// maxRuntimeArchiveBytes matches the guest providers' compressed download bound.
-const maxRuntimeArchiveBytes = 128 << 20
+// These match the guest providers' compressed download bounds.
+// Historical Go binary distributions include precompiled standard libraries.
+const (
+	maxRuntimeArchiveBytes = 128 << 20
+	maxGoArchiveBytes      = 136 << 20
+)
 
 type runtimeCatalogFile struct {
 	Schema   string                      `json:"schema"`
@@ -40,6 +44,7 @@ type runtimeArchiveKind struct {
 // complete providers hold every kind for every version: a version is one
 // toolchain made of all of them, not a primary archive with optional companions.
 type runtimeArchiveProviderSpec struct {
+	maxBytes int64
 	kinds    []runtimeArchiveKind
 	sha512   bool
 	complete bool
@@ -47,13 +52,13 @@ type runtimeArchiveProviderSpec struct {
 
 // Adding a provider means adding its entry here and its catalog to the data file.
 var runtimeArchiveProviderSpecs = map[string]runtimeArchiveProviderSpec{
-	GoArchiveRuntimeProvider: {kinds: []runtimeArchiveKind{{url: func(version string) string {
+	GoArchiveRuntimeProvider: {maxBytes: maxGoArchiveBytes, kinds: []runtimeArchiveKind{{url: func(version string) string {
 		return "https://" + GoRuntimeDownloadHost + "/go/go" + version + ".linux-amd64.tar.gz"
 	}}}},
-	NodeArchiveRuntimeProvider: {sha512: true, kinds: []runtimeArchiveKind{{runtime: "node", url: func(version string) string {
+	NodeArchiveRuntimeProvider: {maxBytes: maxRuntimeArchiveBytes, sha512: true, kinds: []runtimeArchiveKind{{runtime: "node", url: func(version string) string {
 		return "https://" + NodeRuntimeDownloadHost + "/dist/v" + version + "/node-v" + version + "-linux-x64.tar.gz"
 	}}}},
-	PnpmArchiveRuntimeProvider: {sha512: true, kinds: []runtimeArchiveKind{
+	PnpmArchiveRuntimeProvider: {maxBytes: maxRuntimeArchiveBytes, sha512: true, kinds: []runtimeArchiveKind{
 		{runtime: "pnpm", url: func(version string) string {
 			return "https://" + PnpmRuntimeDownloadHost + "/pnpm/-/pnpm-" + version + ".tgz"
 		}},
@@ -61,7 +66,7 @@ var runtimeArchiveProviderSpecs = map[string]runtimeArchiveProviderSpec{
 			return "https://" + PnpmRuntimeDownloadHost + "/@pnpm/exe.linux-x64/-/exe.linux-x64-" + version + ".tgz"
 		}},
 	}},
-	RustArchiveRuntimeProvider: {complete: true, kinds: rustRuntimeArchiveKindSpecs()},
+	RustArchiveRuntimeProvider: {maxBytes: maxRuntimeArchiveBytes, complete: true, kinds: rustRuntimeArchiveKindSpecs()},
 }
 
 func rustRuntimeArchiveKindSpecs() []runtimeArchiveKind {
@@ -159,7 +164,7 @@ func validateRuntimeArchiveCatalog(spec runtimeArchiveProviderSpec, archives []R
 		if !runtimeArchiveSHA256.MatchString(archive.SHA256) || spec.sha512 != runtimeArchiveSHA512.MatchString(archive.SHA512) || !spec.sha512 && archive.SHA512 != "" {
 			return fmt.Errorf("%s %s has invalid digests", archive.Runtime, archive.Version)
 		}
-		if archive.SizeBytes <= 0 || archive.SizeBytes > maxRuntimeArchiveBytes {
+		if archive.SizeBytes <= 0 || archive.SizeBytes > spec.maxBytes {
 			return fmt.Errorf("%s %s has invalid size", archive.Runtime, archive.Version)
 		}
 		if index > 0 {

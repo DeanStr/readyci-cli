@@ -129,8 +129,11 @@ func TestRuntimeCatalogRejectsUnreviewableData(t *testing.T) {
 			archive(file, GoArchiveRuntimeProvider, 0)["sha512"] = strings.Repeat("a", 128)
 		}, "invalid digests"},
 		{"unsized", func(file map[string]any) { archive(file, GoArchiveRuntimeProvider, 0)["size_bytes"] = 0 }, "invalid size"},
-		{"oversized", func(file map[string]any) {
-			archive(file, GoArchiveRuntimeProvider, 0)["size_bytes"] = maxRuntimeArchiveBytes + 1
+		{"oversized Go", func(file map[string]any) {
+			archive(file, GoArchiveRuntimeProvider, 0)["size_bytes"] = maxGoArchiveBytes + 1
+		}, "invalid size"},
+		{"oversized Node", func(file map[string]any) {
+			archive(file, NodeArchiveRuntimeProvider, 0)["size_bytes"] = maxRuntimeArchiveBytes + 1
 		}, "invalid size"},
 		{"unsupported runtime", func(file map[string]any) { archive(file, GoArchiveRuntimeProvider, 0)["runtime"] = "node" }, "unsupported runtime"},
 		{"out of order", func(file map[string]any) {

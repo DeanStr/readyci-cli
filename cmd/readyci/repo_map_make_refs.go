@@ -94,75 +94,107 @@ func makeInvocationsFromShellCommands(commands []shellCommand) []makeInvocation 
 	for _, command := range commands {
 		executable := executableShellCommandFromCommand(command)
 		args := executable.Args
-		if len(args) == 0 || args[0].Dynamic {
+		if len(args) == 0 || args[0].Dynamic || !isMakeExecutable(args[0].Text) || executable.DirDynamic {
 			continue
 		}
-		if !isMakeExecutable(args[0].Text) {
+		invocation, ok := parseMakeArguments(executable.Dir, args[1:])
+		if !ok {
 			continue
 		}
-		pendingValue := false
-		pendingDirectory := false
-		dynamicDirectory := executable.DirDynamic
-		dir := executable.Dir
-		for index, argWord := range args[1:] {
-			arg := argWord.Text
-			if arg == "" {
-				continue
-			}
-			if argWord.Dynamic {
-				if pendingValue {
-					if pendingDirectory {
-						dynamicDirectory = true
-					}
-					pendingValue = false
-					pendingDirectory = false
-				}
-				if makeDynamicDirectoryOption(arg) {
-					dynamicDirectory = true
-				}
-				continue
-			}
-			if pendingValue {
-				if pendingDirectory {
-					var ok bool
-					dir, ok = resolveMakeDir(dir, arg)
-					if !ok {
-						dynamicDirectory = true
-					}
-				}
-				pendingValue = false
-				pendingDirectory = false
-				continue
-			}
-			if strings.HasPrefix(arg, "-") {
-				if arg == "-j" || arg == "--jobs" {
-					pendingValue = index+2 < len(args) && !args[index+2].Dynamic && makeStaticJobCount(args[index+2].Text)
-					continue
-				}
-				if value, ok := makeInlineDirectoryValue(arg); ok {
-					var resolved bool
-					dir, resolved = resolveMakeDir(dir, value)
-					if !resolved {
-						dynamicDirectory = true
-					}
-					continue
-				}
-				kind := makeOptionValueKind(arg)
-				if kind != "" {
-					pendingValue = true
-					pendingDirectory = kind == "directory"
-				}
-				continue
-			}
-			if strings.Contains(arg, "=") {
-				continue
-			}
-			if !dynamicDirectory {
-				invocations = append(invocations, makeInvocation{Dir: normalizeMakeInvocationDir(dir), Target: arg})
-			}
+		for _, target := range invocation.targets {
+			invocations = append(invocations, makeInvocation{Dir: normalizeMakeInvocationDir(invocation.dir), Target: target})
 		}
 	}
 	return uniqueMakeInvocations(invocations)
+}
+
+var defaultMakefiles = []string{"GNUmakefile", "makefile", "Makefile"}
+
+type makeArguments struct {
+	dir, file  string
+	targets    []string
+	unresolved bool
+}
+
+// Make applies all -C options before resolving any goals. An unknown
+// directory invalidates every target. Other unresolved arguments prevent
+// automatic import but still let the repository map show literal targets.
+func parseMakeArguments(dir string, args []shellWord) (makeArguments, bool) {
+	m := makeArguments{dir: dir}
+	options := true
+	for i := 0; i < len(args); i++ {
+		v := args[i].Text
+		if args[i].Dynamic {
+			if options && (strings.HasPrefix(v, "--directory=") || strings.HasPrefix(v, "-C")) {
+				return m, false
+			}
+			m.unresolved = true
+			continue
+		}
+		if !options || !strings.HasPrefix(v, "-") {
+			if v != "" && !strings.Contains(v, "=") {
+				m.targets = appendUniqueString(m.targets, v)
+			}
+			continue
+		}
+		switch v {
+		case "--":
+			options = false
+			continue
+		case "-j", "--jobs":
+			if i+1 < len(args) && !args[i+1].Dynamic && makeStaticJobCount(args[i+1].Text) {
+				i++
+			}
+			continue
+		case "-l", "--load-average", "--max-load":
+			if i+1 < len(args) && !args[i+1].Dynamic {
+				if _, err := strconv.ParseFloat(args[i+1].Text, 64); err == nil {
+					i++
+				}
+			}
+			continue
+		case "-I", "-W", "-o", "--include-dir", "--what-if", "--assume-new", "--assume-old", "--old-file", "--eval":
+			i++
+			if i >= len(args) || args[i].Dynamic {
+				m.unresolved = true
+			}
+			continue
+		}
+		flag, value, inline := strings.Cut(v, "=")
+		if strings.HasPrefix(v, "-C") || strings.HasPrefix(v, "-f") {
+			flag, value, inline = v[:2], v[2:], len(v) > 2
+		}
+		switch flag {
+		case "-C", "--directory", "-f", "--file", "--makefile":
+		default:
+			continue
+		}
+		directory := flag == "-C" || flag == "--directory"
+		if !inline {
+			i++
+			if i >= len(args) || args[i].Dynamic {
+				if directory {
+					return m, false
+				}
+				m.unresolved = true
+				m.file = "(dynamic Makefile)"
+				continue
+			}
+			value = args[i].Text
+		}
+		if directory {
+			var ok bool
+			if m.dir, ok = resolveMakeDir(m.dir, value); !ok {
+				return m, false
+			}
+		} else {
+			if m.file != "" || value == "" {
+				m.unresolved = true
+			}
+			m.file = value
+		}
+	}
+	return m, true
 }
 
 func makeStaticJobCount(value string) bool {
@@ -176,34 +208,6 @@ func makeStaticJobCount(value string) bool {
 	}
 	count, err := strconv.Atoi(value)
 	return err == nil && count > 0
-}
-
-func makeDynamicDirectoryOption(token string) bool {
-	return strings.HasPrefix(token, "--directory=") || strings.HasPrefix(token, "-C")
-}
-
-func makeOptionValueKind(token string) string {
-	if strings.Contains(token, "=") {
-		return ""
-	}
-	switch token {
-	case "-C", "--directory":
-		return "directory"
-	case "-f", "-I", "-W", "-j", "-l", "-o", "--file", "--makefile", "--include-dir", "--what-if", "--assume-new", "--assume-old", "--old-file", "--eval", "--jobs", "--load-average", "--max-load":
-		return "value"
-	default:
-		return ""
-	}
-}
-
-func makeInlineDirectoryValue(token string) (string, bool) {
-	if strings.HasPrefix(token, "--directory=") {
-		return strings.TrimPrefix(token, "--directory="), true
-	}
-	if strings.HasPrefix(token, "-C") && len(token) > len("-C") {
-		return strings.TrimPrefix(token, "-C"), true
-	}
-	return "", false
 }
 
 func resolveMakeDir(base string, value string) (string, bool) {

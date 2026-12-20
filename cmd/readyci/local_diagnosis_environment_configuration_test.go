@@ -80,8 +80,8 @@ func TestHostedMissingEnvironmentConfigurationKeepsLocalEvidence(t *testing.T) {
 
 // A repository's own formatter or linter can name the Ready CI configuration
 // file. That is the repository's check failing, not a rejected configuration.
-// The first output is pmndrs/valtio's `pnpm test`, which runs
-// `prettier . --list-different` over every file.
+// The first output is a `pnpm test` that runs `prettier . --list-different`
+// over every file.
 func TestLocalDiagnosisToolNamingTheConfigFileIsNotConfigError(t *testing.T) {
 	exitCode := 1
 	for name, tc := range map[string]struct{ command, output string }{

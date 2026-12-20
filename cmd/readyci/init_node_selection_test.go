@@ -13,8 +13,8 @@ func TestDetectedNodeScriptConventionalCommands(t *testing.T) {
 		scripts := map[string]string{"test": cmd, "lint": "eslint", "typecheck": "tsc", "test:types": "tsc", "test:unit": "jest"}
 		data, _ := json.Marshal(map[string]any{"scripts": scripts})
 		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), string(data))
-		if got, err := detectedNodeScript(root); got != "test" || err != nil {
-			t.Errorf("%s selected %q: %v", cmd, got, err)
+		if got, undetermined := detectedNodeScript(root); got != "test" || undetermined != "" {
+			t.Errorf("%s selected %q: %v", cmd, got, undetermined)
 		}
 	}
 }
@@ -30,8 +30,8 @@ func TestAmbiguousNodeScriptsRequireConfiguration(t *testing.T) {
 		root := t.TempDir()
 		data, _ := json.Marshal(map[string]any{"scripts": map[string]string{"test": cmd, "vitest": "echo shadowed", "test:unit": "node --test", "check": "jest"}})
 		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), string(data))
-		if got, err := detectedNodeScript(root); got != "" || err == nil || !strings.Contains(err.Error(), "scripts.test") {
-			t.Errorf("%s silently selected %q: %v", cmd, got, err)
+		if got, undetermined := detectedNodeScript(root); got != "" || !strings.Contains(undetermined, "scripts.test") {
+			t.Errorf("%s silently selected %q: %v", cmd, got, undetermined)
 		}
 	}
 }
@@ -66,8 +66,8 @@ func TestDetectedNodeScriptNpmWorkspace(t *testing.T) {
 		"npm --workspace packages/a -w b test": false,
 	} {
 		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"workspaces":["packages/*"],"scripts":{"check":"`+command+`"}}`)
-		if got, err := detectedNodeScript(root); got != "" || err == nil {
-			t.Errorf("%s selected %q, %v", command, got, err)
+		if got, undetermined := detectedNodeScript(root); got != "" || undetermined == "" {
+			t.Errorf("%s selected %q, %v", command, got, undetermined)
 		}
 		if want {
 			if got, notes := setupDeclaredRuntimeRequirements(root, []string{command}); got["ruby"] == "" || len(notes) != 0 {
@@ -81,8 +81,8 @@ func TestDetectedNodeScriptPnpmAncestor(t *testing.T) {
 	root := t.TempDir()
 	writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"scripts":{"check":"cd sub && pnpm test:custom","test:custom":"ruby suite.rb"}}`)
 	writeFileForRepoMapTest(t, filepath.Join(root, "sub/file"), "")
-	if name, err := detectedNodeScript(root); err == nil || name != "" {
-		t.Errorf("selected delegated script: %q, %v", name, err)
+	if name, undetermined := detectedNodeScript(root); undetermined == "" || name != "" {
+		t.Errorf("selected delegated script: %q, %v", name, undetermined)
 	}
 	writeFileForRepoMapTest(t, filepath.Join(root, "sub/pnpm-workspace.yaml"), "packages: ['other']\n")
 	if name, _ := detectedNodeScript(root); name != "" {
@@ -100,12 +100,12 @@ func TestSetupUnresolvedWorkspaceEntrypoint(t *testing.T) {
 	writeFileForRepoMapTest(t, filepath.Join(root, "go.mod"), "module example.com/fixture\n")
 	for _, command := range []string{"pnpm -r test", "pnpm recursive run test", "pnpm --filter a test", "npm -w a -w b test", "npm --workspace $TARGET run test", "npm --workspace=$TARGET run test", "pnpm --filter $TARGET test"} {
 		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"scripts":{"check":"`+command+`"}}`)
-		template, err := setupDetectedTemplate(root, "fixture", setupOptions{})
-		if err == nil || !strings.Contains(err.Error(), "scripts.check") || template != "" {
-			t.Errorf("%s: expected explicit scope review instead of a partial template, err = %v", command, err)
+		proposal, err := setupDetectedProposal(root, "fixture", setupOptions{})
+		if err != nil || !strings.Contains(proposal.template, "go test ./...") || strings.Contains(proposal.template, command) {
+			t.Errorf("%s: expected the Go check without a Node check, err = %v\n%s", command, err, proposal.template)
 		}
-		if _, ok := basicInferredProjectTemplate(root, "fixture", ""); ok {
-			t.Errorf("%s silently inferred a partial check", command)
+		if len(proposal.items) != 1 || proposal.items[0].Kind != setupUnresolvedTestScopeUndetermined || !strings.Contains(proposal.items[0].Detail, "scripts.check") {
+			t.Errorf("%s: the undetermined workspace scope was not reported: %+v", command, proposal.items)
 		}
 	}
 }

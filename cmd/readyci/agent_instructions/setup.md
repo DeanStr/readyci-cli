@@ -11,10 +11,16 @@ checks:
     command: go test ./...
 ```
 
+For Go tools, respect upstream pins. When a version is unspecified, pin a
+release compatible with the job's compiler instead of building `@latest`.
+For example, golangci-lint v2.1.6 builds with Go 1.24.
+
 ## Node 24 with package-lock.json and offline tests
 
 The reserved `dependencies` check warms the npm cache. Tests start in a fresh
 workspace, so reinstall from that cache in `prepare`. The test has no network access.
+Expect `dependency_placement_unconfirmed` in the preview. Only a run confirms
+that one worker can run both checks.
 
 ```yaml
 project_id: owner/repo
@@ -38,44 +44,51 @@ checks:
 
 ## Before the first run
 
-- Each job prepares its own runtimes. Warming a package cache does not install
-  the SDK for tests. Check download warnings separately for each network policy.
-  Leave download hosts out for installed tools and worker SDK disks.
-- For pnpm, declare Node and pnpm, preserve integrity pins and invoke pnpm directly.
-  A test that downloads pnpm needs `registry.npmjs.org` even with an offline install.
-- When upstream offers equivalent Ruby jobs, the hosted CI image includes Ruby
-  3.4. Use the same version for Bundler and tests. Report any matrix substitution.
-  Bundler's public RubyGems source uses both `rubygems.org` and `index.rubygems.org`.
-- Ruby is read-only. If CI requests a RubyGems update, install `rubygems-update`
-  in the job's `GEM_HOME` with the upstream version constraint. Prepend its
-  `lib` directory to `RUBYLIB` and verify `gem --version`. Before `bundle install`,
-  install the matching Bundler so its gem metadata agrees with the loaded code.
-  Use `gem install bundler --version "$(ruby -rbundler/version -e 'puts Bundler::VERSION')" --no-document`.
-  `gem update --system` targets the shared installation.
-- For pip-installed test tools, use `python3 -m venv /tmp/readyci-tools`
-  and `. /tmp/readyci-tools/bin/activate` in `prepare`. The base image
-  can lack the `python` alias before activation.
+- Each job needs its own runtimes. Allow download hosts only for the jobs
+  that fetch them. Package caches do not install SDKs.
+- Preserve CI failure handling. Travis runs every command in a `script` list.
+  Start with `status=0`, use `cmd || status=1` for each and exit with that status.
+  Keep fail-fast jobs fail-fast.
+- Declare Node and pnpm, preserve integrity pins and call pnpm directly.
+  Downloading pnpm requires `registry.npmjs.org` even for an offline install.
+- Use the same supported Ruby for Bundler and tests. The CI image includes
+  Ruby 3.4. Bundler uses both `rubygems.org` and `index.rubygems.org`.
+- For pip tools, run `python3 -m venv /tmp/readyci-tools` and
+  `. /tmp/readyci-tools/bin/activate` in `prepare` before invoking `python`.
+- `prepare` shares a shell with the command. Run scripts that call `exit` in
+  a child shell. Jobs lack sudo. Install verified tools and dependencies
+  under a writable prefix or use a digest-pinned image.
+- Join the commands of a multi-line command with `&&` or start with `set -e`.
+  Otherwise a failed `cd` goes unchecked and the preview reports a dynamic
+  working directory instead of the runtime requirements.
 
-## Missing tools
+## RubyGems updates
 
-`prepare` and the command share a shell. Run scripts that call `exit` in a child shell.
-Hosted jobs run without sudo. Extract verified packages with their dependencies
-under a writable prefix. Check shared libraries, shell modules and data files
-before starting a long suite. Tools with fixed system paths may need a build
-with a local `--prefix` or a digest-pinned image.
+The shared Ruby is read-only. When CI requests a RubyGems update, install
+it in the job's `GEM_HOME` and match Bundler's metadata to its loaded code.
+Apply any upstream version constraint to the first install.
+
+```sh
+set -eu
+gem install rubygems-update --no-document
+lib=$(ruby -e 'puts Gem::Specification.find_by_name("rubygems-update").full_gem_path + "/lib"')
+export RUBYLIB="$lib${RUBYLIB:+:$RUBYLIB}"
+expected=$(ruby -e 'puts Gem::Specification.find_by_name("rubygems-update").version')
+actual=$(gem --version)
+test -n "$expected"
+test "$actual" = "$expected"
+bundler=$(ruby -rbundler/version -e 'puts Bundler::VERSION')
+gem install bundler --version "$bundler" --no-document
+```
 
 ## Maven
 
-Check JDK profiles for disabled plugins or tests. If Apache RAT runs, copy
-the repository's license header into the new YAML file. Check parent, root
-and module POMs for plugin repositories and Javadoc links. Apache Commons
-projects can inherit a link to `jakarta.ee`. Check whether the selected
-job fetches it. Check test fixtures for DNS and HTTP requests. On failure,
-match `UnknownHost` to the failing goal before allowing a host. Optional
-plugins may log DNS errors and continue with cached data.
-
-Prefer the wrapper. Without one, install a compatible Maven in `prepare`.
-This example assumes Java 21 with JMODs. Adapt both to the chosen job.
+Prefer the wrapper. Otherwise install a compatible Maven in `prepare`.
+The example uses Java 21 with JMODs. Keep the upstream Maven goals and profiles.
+For Apache RAT, copy the license header into the YAML. Check POMs, inherited
+Javadoc links and test fixtures.
+Match DNS errors to the failing goal before adding hosts. Optional plugins
+can log DNS errors and continue.
 
 ```yaml
 project_id: owner/repo
@@ -99,18 +112,14 @@ checks:
 
 ## Git versions for Python builds
 
-Workers have a synthetic Git baseline. When the build needs the nearest
-version tag, enable `sync.git_describe` only for that check. Use a complete
-checkout with tags. If the checkout is shallow, obtain the history before
-submitting. If authorized, run `git fetch --unshallow --tags` in the source
-checkout and confirm HEAD is unchanged. Otherwise report the blocker.
-Never hard-code a version or substitute a different commit. Checks that
-compare branches need real history on the worker. A version string cannot
-supply a merge base. Keep those checks enabled and report missing inputs.
+Workers have a synthetic Git baseline. Enable `sync.git_describe` only for
+checks needing a version tag. If authorized, run `git fetch --unshallow --tags` in a
+shallow checkout and confirm HEAD is unchanged. Otherwise report the blocker.
+Never hard-code a version or substitute another commit.
 
-This standalone build example assumes Hatch VCS with the default tag
-pattern and Python 3.12. When building before tests, put the version
-calculation and build in `prepare` and keep the upstream test command.
+This example builds a standalone Hatch VCS project using its default tag
+pattern and Python 3.12. For tests, move version calculation and build into
+`prepare` and preserve the upstream test command.
 
 ```yaml
 project_id: owner/repo
@@ -169,8 +178,9 @@ Compare the result with a full checkout.
 
 ## Git comparisons
 
-For a public, clean commit with authorized network access, use a separate
-clone for history only. Pin the source and base SHAs from trusted input.
+Branch comparisons need real history. For a clean public commit with
+authorized network access, use a separate clone for history only. Pin the
+source and base SHAs from trusted input.
 Verify both refs and the uploaded tracked files before tests. Keep the
 uploaded workspace as the working tree. For example, in `prepare`:
 

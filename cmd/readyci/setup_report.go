@@ -57,12 +57,6 @@ func proposeSetupConfig(root, projectID string, options setupOptions) (setupRepo
 			return report, err
 		}
 		template, report.generatedItems = proposal.template, proposal.items
-		if (template == "" || proposal.pnpmTest != "") && setupHasWorkflows(root) {
-			report.ImportScope = setupWorkflowTest(root, proposal.pnpmTest)
-		}
-		if template == "" && report.ImportScope == nil {
-			return report, setupNoEntrypointError()
-		}
 	case options.WriteHelpers:
 		template = remoteCIProjectTemplateWithStandardHelpers(projectID, options.Image, options.Profile)
 	default:
@@ -481,9 +475,6 @@ func printSetupReport(report setupReport) {
 		}
 		for _, unsupported := range candidate.Unsupported {
 			fmt.Printf("  manual_configuration: %s\n", unsupported)
-		}
-		for _, unsupported := range candidate.AutomaticUnsupported {
-			fmt.Printf("  explicit_selection: %s\n", unsupported)
 		}
 	}
 	fmt.Println("next:")

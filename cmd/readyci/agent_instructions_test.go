@@ -14,7 +14,8 @@ func TestAgentInstructionsPrintAndInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agent instructions print: %v", err)
 	}
-	requireCLITestOutputContains(t, output, "name: readyci-verify", "readyci verify --json --progress=status", "references/advanced.md", "references/setup.md")
+	requireCLITestOutputContains(t, output, "name: readyci-verify", "readyci verify --json --progress=status", "references/advanced.md", "references/setup.md",
+		"Leave out external reports, publishing and deployment unless explicitly requested.")
 	output, err = captureStdoutForCLITest(t, func() error {
 		return agentInstructionsPrintCommand([]string{"--target", "agents-md"})
 	})

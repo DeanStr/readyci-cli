@@ -3910,7 +3910,7 @@ func TestSetupPnpmKnownScriptWithUnresolvedInstall(t *testing.T) {
 	writeFileForRepoMapTest(t, filepath.Join(root, "pnpm-workspace.yaml"), "packages: ['{apps,packages}/*']\n")
 	check := setupPrepareDetectedCheck(root, detectedCheck{Name: "test", Command: "pnpm test"})
 	if check.RuntimeRequirements["python"] != "3.12" || !slices.Contains(check.Prepare, setupPythonVenvPreparation) ||
-		!slices.Contains(detectedDependencyHosts(root, []detectedCheck{check}), "pypi.org") {
+		!slices.Contains(detectedDependencyHosts([]detectedCheck{check}), "pypi.org") {
 		t.Errorf("lost selected Python environment: %v %v", check.RuntimeRequirements, check.Prepare)
 	}
 	if !strings.Contains(strings.Join(setupUnresolvedNotes(check.Unresolved), " "), pnpmInstallationReview) {

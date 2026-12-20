@@ -44,7 +44,7 @@ func (inspection *setupRuntimeInspection) runtimeCommands(root string, commands 
 	var warnings []string
 	for index := 0; index < len(pending); index++ {
 		entry := pending[index]
-		if entry.Command == setupPythonVenvPreparation {
+		if setupGeneratedVenv(entry.Command) {
 			continue
 		}
 		for _, call := range entry.shell.calls {

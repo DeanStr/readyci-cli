@@ -171,6 +171,12 @@ func setupCommand(args []string) error {
 		}
 		return guidedSetup(options, os.Stdin, os.Stdout, *yes)
 	}
+	if importing && !explicitAction {
+		// An inspection writes nothing, so it shows the candidates and the
+		// replacement beside an existing configuration. Saving one still
+		// needs --force.
+		options.Force = true
+	}
 	report, err := buildSetupReport(options)
 	if err != nil {
 		return err

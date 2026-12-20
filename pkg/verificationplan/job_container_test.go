@@ -384,7 +384,10 @@ func TestJobContainerMissingImageReportsTheActiveDockerStore(t *testing.T) {
 		{"", "Docker storage inspection failed"},
 	} {
 		t.Run(tc.root, func(t *testing.T) {
-			setup := jobContainerSetupScript(jobContainerOptions{Image: jobContainerTestImage}, "")
+			// The setup stops before teardown, so its state directory stays
+			// behind. On a runner that is the job's own /var/tmp.
+			setup := strings.ReplaceAll(jobContainerSetupScript(jobContainerOptions{Image: jobContainerTestImage}, ""),
+				"/var/tmp/readyci-job.", filepath.Join(t.TempDir(), "readyci-job."))
 			script := `
 docker() {
   case "$1" in
@@ -822,11 +825,11 @@ func localJobContainerImage(t *testing.T) string {
 func localJobContainerImages(t *testing.T) []string {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skip("docker unavailable")
+		skipJobContainerTests(t, "docker unavailable")
 	}
 	endpoint, err := exec.Command("docker", "context", "inspect", "--format", `{{(index .Endpoints "docker").Host}}`).Output()
 	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(endpoint)), "unix:///") {
-		t.Skip("job container tests require a local Unix Docker endpoint")
+		skipJobContainerTests(t, "job container tests require a local Unix Docker endpoint")
 	}
 	// The compiled job gets a private HOME. Pin the caller's resolved socket
 	// for fixture discovery, execution and cleanup before changing HOME.
@@ -846,7 +849,7 @@ func localJobContainerImages(t *testing.T) []string {
 		}
 	}
 	if len(images) == 0 {
-		t.Skip("no local image with a registry digest")
+		skipJobContainerTests(t, "no local image with a registry digest")
 	}
 	// Rootless daemons, user namespace remapping and VM-backed Unix sockets
 	// can expose a different filesystem or PID namespace from the test host.
@@ -856,14 +859,14 @@ func localJobContainerImages(t *testing.T) []string {
 		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--mount", "type=bind,src="+root+",dst=/readyci-probe",
 		"--entrypoint", "/bin/sh", images[0], "-c", "test -w /readyci-probe && exec sleep 30").Output()
 	if err != nil {
-		t.Skipf("Docker cannot start a job with the test host's user and bind mount: %v", err)
+		skipJobContainerTests(t, "Docker cannot start a job with the test host's user and bind mount: %v", err)
 	}
 	id := strings.TrimSpace(string(probe))
 	defer func() { _ = exec.Command("docker", "rm", "-fv", id).Run() }()
 	pidText, err := exec.Command("docker", "inspect", "--format", "{{.State.Pid}}", id).Output()
 	pid, parseErr := strconv.Atoi(strings.TrimSpace(string(pidText)))
 	if err != nil || parseErr != nil || pid <= 0 {
-		t.Skip("Docker cannot run with a writable bind mount for the test host's user")
+		skipJobContainerTests(t, "Docker cannot run with a writable bind mount for the test host's user")
 	}
 	proc := filepath.Join("/proc", strconv.Itoa(pid))
 	own, err := os.Stat(root)
@@ -872,12 +875,23 @@ func localJobContainerImages(t *testing.T) []string {
 	}
 	mounted, err := os.Stat(filepath.Join(proc, "root/readyci-probe"))
 	if err != nil || !os.SameFile(own, mounted) {
-		t.Skip("the Docker daemon does not expose the test host's bind root and PID namespace")
+		skipJobContainerTests(t, "the Docker daemon does not expose the test host's bind root and PID namespace")
 	}
 	if _, err := os.ReadFile(filepath.Join(proc, "mountinfo")); err != nil {
-		t.Skipf("the test host cannot inspect the Docker mount namespace: %v", err)
+		skipJobContainerTests(t, "the test host cannot inspect the Docker mount namespace: %v", err)
 	}
 	return images
+}
+
+// skipJobContainerTests skips on a machine that cannot run a job container.
+// A check that exists to run these tests sets READYCI_REQUIRE_JOB_CONTAINER_TESTS,
+// so that losing Docker there fails instead of passing with half the suite.
+func skipJobContainerTests(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("READYCI_REQUIRE_JOB_CONTAINER_TESTS") == "1" {
+		t.Fatalf("job container tests are required here: "+format, args...)
+	}
+	t.Skipf(format, args...)
 }
 
 // runCompiledJobContainerCheck runs the compiled command the way a runner

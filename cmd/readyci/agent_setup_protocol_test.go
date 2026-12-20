@@ -181,3 +181,49 @@ func TestAgentSkillInstalledExamples(t *testing.T) {
 		t.Fatal("setup accepted invalid existing configuration")
 	}
 }
+
+// Every configuration the setup guide gives must survive the preview it tells
+// the agent to run next: no blocker, and no unresolved item of a kind the guide
+// does not name. A recipe that only leaves named items is one an agent can
+// follow to the end without guessing.
+func TestAgentSetupGuideExamplesPreview(t *testing.T) {
+	options, _ := newGuidedSetupReviewFixture(t)
+	options.CheckName = "test"
+	writeFileForRepoMapTest(t, "package-lock.json", "{}\n")
+	runGitForCLITest(t, "add", "package-lock.json")
+	runGitForCLITest(t, "commit", "-qm", "lockfile")
+	runGitForCLITest(t, "tag", "v1.2.3")
+	examples := strings.Split(readyCISetupReference, "```yaml\n")[1:]
+	if len(examples) != 5 {
+		t.Fatalf("expected Go, npm, Maven, Git version and Rust examples, got %d", len(examples))
+	}
+	ready := 0
+	for i, example := range examples {
+		body, _, _ := strings.Cut(example, "```")
+		writeFileForRepoMapTest(t, ".readyci.yml", body)
+		report, err := buildSetupReport(options)
+		if err != nil {
+			t.Fatalf("setup example %d: %v", i+1, err)
+		}
+		environment := report.Environment
+		if report.Check != "test" || len(environment.Blockers) != 0 {
+			t.Fatalf("setup example %d: check=%q blockers=%q", i+1, report.Check, environment.Blockers)
+		}
+		for _, item := range environment.Unresolved {
+			if !strings.Contains(readyCISetupReference, "`"+item.Kind+"`") {
+				t.Errorf("setup example %d leaves an item the guide does not tell the agent to expect: %s: %s", i+1, item.Kind, item.Detail)
+			}
+		}
+		if len(environment.Unresolved) == 0 {
+			if environment.Status != "ready" {
+				t.Errorf("setup example %d: status %q without unresolved items", i+1, environment.Status)
+			}
+			ready++
+		}
+	}
+	// The pip recipe (Git versions) creates and activates a virtual
+	// environment in prepare. Only the npm example names an item.
+	if ready != 4 {
+		t.Fatalf("%d of 5 examples reach ready, want every example except the npm dependency check", ready)
+	}
+}

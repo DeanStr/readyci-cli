@@ -81,15 +81,20 @@ func inferredProjectTemplateWithError(cwd, projectID string) (string, []string, 
 	if projectID == "" {
 		projectID = inferProjectID(root)
 	}
-	template, err := setupDetectedTemplate(root, projectID, setupOptions{Detect: true, Profile: "remote-ci"})
+	proposal, err := setupDetectedProposal(root, projectID, setupOptions{Detect: true, Profile: "remote-ci"})
 	if err != nil {
 		return "", nil, err
 	}
 	var warnings []string
+	for _, item := range proposal.items {
+		if item.Kind == setupUnresolvedTestScopeUndetermined {
+			warnings = append(warnings, item.Note())
+		}
+	}
 	if setupHasWorkflows(root) {
 		warnings = append(warnings, setupLocalScope)
 	}
-	return template, warnings, nil
+	return proposal.template, warnings, nil
 }
 
 func inferenceRoot(cwd string) (string, error) {

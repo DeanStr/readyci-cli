@@ -109,8 +109,10 @@ func TestRuntimePreparationForPinnedLinuxJobs(t *testing.T) {
 		artifacts                        int
 	}{
 		{"Go matrix", "go", ">=1.17 <1.25", "1.24.13", GoRuntimeDownloadHost, 1},
+		{"Go legacy matrix", "go", "1.18.x", "1.18.10", GoRuntimeDownloadHost, 1},
 		{"Go 1.20", "go", "1.20", "1.20.14", GoRuntimeDownloadHost, 1},
 		{"Go 1.21", "go", "1.21.x", "1.21.13", GoRuntimeDownloadHost, 1},
+		{"Go exact older patch", "go", "1.23.9", "1.23.9", GoRuntimeDownloadHost, 1},
 		{"Go series", "go", "1.23.x", "1.23.12", GoRuntimeDownloadHost, 1},
 		{"Rust 1.88", "rust", "1.88.0", "1.88.0", RustRuntimeDownloadHost, 6},
 		{"Rust 1.90", "rust", "1.90.0", "1.90.0", RustRuntimeDownloadHost, 6},

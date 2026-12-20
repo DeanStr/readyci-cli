@@ -40,7 +40,7 @@ func TestWorkflowImportTranslatesSetupJava(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
 			job := setupJavaWorkflowJob(t, repo, tc.with)
-			unsupported := strings.Join(append(job.Unsupported, job.AutomaticUnsupported...), "; ")
+			unsupported := strings.Join(job.Unsupported, "; ")
 			if tc.unsupported != "" {
 				if !strings.Contains(unsupported, tc.unsupported) {
 					t.Fatalf("unsupported = %q, want %q", unsupported, tc.unsupported)
@@ -57,9 +57,10 @@ func TestWorkflowImportTranslatesSetupJava(t *testing.T) {
 	}
 }
 
-// A JsonPath-shaped Gradle matrix imports its JDK 21 variant with the
-// wrapper's distribution hosts, Maven Central and the Gradle caches. Publishing
-// to the local Maven repository is an ordinary upstream step, not a release.
+// An explicitly selected JDK 21 variant of a Gradle wrapper matrix is imported
+// with the wrapper's distribution hosts, Maven Central and the Gradle caches.
+// Publishing to the local Maven repository is an ordinary upstream step, not a
+// release.
 func TestSetupImportsAGradleWrapperJavaMatrixVariant(t *testing.T) {
 	const workflow = "on:\n  push:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        java: [17, 21]\n      fail-fast: false\n    name: JDK ${{ matrix.java }}\n    steps:\n      - uses: actions/checkout@v4\n      - name: Set up JDK\n        uses: actions/setup-java@v3\n        with:\n          java-version: ${{ matrix.java }}\n          distribution: temurin\n          cache: 'gradle'\n      - name: Grant execute permission for gradlew\n        run: chmod +x gradlew\n      - name: Build with Gradle\n        run: ./gradlew build --warning-mode all\n      - name: Check\n        run: ./gradlew check\n      - name: Publish to local\n        run: ./gradlew clean publishToMavenLocal\n"
 	repo := t.TempDir()
@@ -76,7 +77,7 @@ func TestSetupImportsAGradleWrapperJavaMatrixVariant(t *testing.T) {
 	if selected == nil {
 		t.Fatalf("JDK 21 variant was not inventoried: %+v", candidates)
 	}
-	if problems := strings.Join(append(selected.Unsupported, selected.AutomaticUnsupported...), "; "); problems != "" || selected.ScopeUnknown {
+	if problems := strings.Join(selected.Unsupported, "; "); problems != "" || selected.ScopeUnknown {
 		t.Fatalf("JDK 21 variant is not importable: problems=%q scopeUnknown=%v", problems, selected.ScopeUnknown)
 	}
 	template, err := explicitTestTemplate(repo, selected.ID)
@@ -113,8 +114,9 @@ func TestSetupImportsAGradleWrapperJavaMatrixVariant(t *testing.T) {
 	}
 }
 
-// Maven's verify phase runs the tests, so a gson-like build job is a test job
-// and is imported on its own; packaging without tests does not compete with it.
+// An explicitly selected Maven verify job is imported with its Java requirement
+// and Maven Central. It gets no Gradle hosts, and a sibling packaging job stays
+// outside the selection.
 func TestSetupImportsAMavenVerifyJob(t *testing.T) {
 	repo := t.TempDir()
 	writeFileForRepoMapTest(t, filepath.Join(repo, "pom.xml"), "<project/>\n")
@@ -136,23 +138,18 @@ func TestSetupImportsAMavenVerifyJob(t *testing.T) {
 	}
 }
 
-func TestSetupInfersOracleJavadocAccessForSelectedMavenBuild(t *testing.T) {
-	for _, tc := range []struct {
-		name, command, host string
-		wantOracle          bool
-	}{
-		{"verify", "mvn -X verify -B --file project/pom.xml", "docs.oracle.com", true},
-		{"unit tests", "mvn -B test -f project/pom.xml", "docs.oracle.com", false},
-		{"other host", "mvn -B verify --file=project/pom.xml", "example.com", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// A generated allowlist names the dependency registries of the runtimes a
+// check uses. Hosts a POM mentions are for the reader to review and add.
+func TestSetupDoesNotInferNetworkHostsFromThePOM(t *testing.T) {
+	for _, command := range []string{"mvn -X verify -B --file project/pom.xml", "mvn -B javadoc:jar -f project/pom.xml"} {
+		t.Run(command, func(t *testing.T) {
 			repo := t.TempDir()
 			writeFileForRepoMapTest(t, filepath.Join(repo, "project", "pom.xml"), `<project><build><plugins><plugin>
   <groupId>org.apache.maven.plugins</groupId><artifactId>maven-javadoc-plugin</artifactId>
-  <configuration><links><link>https://`+tc.host+`/en/java/javase/25/docs/api</link></links></configuration>
+  <configuration><links><link>https://docs.oracle.com/en/java/javase/25/docs/api</link></links></configuration>
   <executions><execution><goals><goal>jar</goal></goals></execution></executions>
 </plugin></plugins></build></project>`)
-			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/build.yml"), "on: [push, pull_request]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v5\n        with:\n          distribution: temurin\n          java-version: '21'\n      - run: "+tc.command+"\n")
+			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/build.yml"), "on: [push, pull_request]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v5\n        with:\n          distribution: temurin\n          java-version: '21'\n      - run: "+command+"\n")
 			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/build.yml:build")
 			if err != nil {
 				t.Fatal(err)
@@ -161,29 +158,9 @@ func TestSetupInfersOracleJavadocAccessForSelectedMavenBuild(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !containsString(cfg.Network.Allowlist, "repo.maven.apache.org") || containsString(cfg.Network.Allowlist, "docs.oracle.com") != tc.wantOracle || containsString(cfg.Network.Allowlist, "example.com") {
-				t.Fatalf("unexpected Maven dependencies: %v", cfg.Network.Allowlist)
+			if want := []string{"repo.maven.apache.org", "repo1.maven.org"}; !reflect.DeepEqual(cfg.Network.Allowlist, want) {
+				t.Fatalf("allowlist = %v, want %v", cfg.Network.Allowlist, want)
 			}
 		})
-	}
-}
-
-func TestWorkflowImportExcludesRemoteJavaPublication(t *testing.T) {
-	for command, operational := range map[string]bool{
-		"mvn -B deploy":                       true,
-		"./mvnw deploy -DskipTests":           true,
-		"mvn deploy:deploy-file -Dfile=a.jar": true,
-		"./gradlew publish":                   true,
-		"./gradlew :lib:publishToSonatype":    true,
-		"gradle publishPlugins":               true,
-		"./gradlew clean publishToMavenLocal": false,
-		"./gradlew build":                     false,
-		"mvn -B verify":                       false,
-	} {
-		job := repoWorkflowJob{Name: "build", Commands: []string{command}}
-		var review workflowShellReview
-		if got := review.isOperationalWorkflowJob(repoWorkflowMap{Path: ".github/workflows/ci.yml"}, job); got != operational {
-			t.Errorf("isOperationalWorkflowJob(%q) = %v, want %v", command, got, operational)
-		}
 	}
 }

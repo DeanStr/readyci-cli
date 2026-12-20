@@ -107,7 +107,34 @@ func scanWorkflowJob(cwd string, workflow repoWorkflowYAML, name string, parsedJ
 		workflow, parsedJob = setupWorkflowStaticJob(workflow, parsedJob, nil)
 	}
 	job := repoWorkflowJob{Name: name, RunsOn: yamlStringList(parsedJob.RunsOn), Needs: yamlStringList(parsedJob.Needs), ScopeUnknown: len(workflow.Problems) > 0 || len(parsedJob.Problems) > 0 || parsedJob.Uses != ""}
+	job.PublishAccess = workflowPublishAccess(workflow, parsedJob)
+	// A check verifies; it does not release. A step that only publishes is
+	// left out of the import, together with its condition, and the job is
+	// still listed. A step that also runs something else stays listed and is
+	// not translated: leaving it out would drop the something else.
+	var steps []repoWorkflowStepYAML
+	var publishing, mixed []string
+	runSteps := 0
+	for _, step := range parsedJob.Steps {
+		if strings.TrimSpace(step.Run) != "" {
+			runSteps++
+			switch review := reviewWorkflowStep(step.Run); {
+			case review.mixed:
+				mixed = append(mixed, fmt.Sprintf("the run step on line %d runs a publishing command together with other commands and is not translated; write the check by hand from the listed steps and leave the publishing command out", step.RunLine))
+			case review.publishes:
+				publishing = append(publishing, fmt.Sprintf("The run step on line %d publishes or deploys. It is not imported.", step.RunLine))
+				continue
+			}
+		}
+		steps = append(steps, step)
+	}
+	parsedJob.Steps = steps
 	job.Requirements, job.Unsupported = workflowImportRequirements(workflow, parsedJob)
+	job.Requirements = append(job.Requirements, publishing...)
+	job.Unsupported = append(job.Unsupported, mixed...)
+	if runSteps > 0 && runSteps == len(publishing) {
+		job.Unsupported = append(job.Unsupported, "every run step publishes or deploys; the job has nothing to import")
+	}
 	job.Unsupported = append(job.Unsupported, workflow.Problems...)
 	job.Unsupported = append(job.Unsupported, parsedJob.Problems...)
 	var problems []string
@@ -127,7 +154,6 @@ func scanWorkflowJob(cwd string, workflow repoWorkflowYAML, name string, parsedJ
 		}
 		job.Requirements = append(job.Requirements, setupUserRuntimePinNotices(job.RuntimePins)...)
 	}
-	job.AutomaticUnsupported = workflowAutomaticImportRequirements(parsedJob)
 	job.Requirements = append(job.Requirements, parsedJob.StaticRequirements...)
 	job.Conditions = append(job.Conditions, parsedJob.StaticConditions...)
 	if condition := githubActionsConditionReport("job", parsedJob.If, parsedJob.IfLine); condition.Expression != "" {
@@ -199,11 +225,13 @@ func scanWorkflowJob(cwd string, workflow repoWorkflowYAML, name string, parsedJ
 }
 
 type repoWorkflowYAML struct {
-	On       any                            `yaml:"on"`
-	Env      map[string]any                 `yaml:"env"`
-	Defaults repoWorkflowDefaultsYAML       `yaml:"defaults"`
-	Jobs     map[string]repoWorkflowJobYAML `yaml:"jobs"`
-	Problems []string                       `yaml:"-"`
+	On       any                      `yaml:"on"`
+	Env      map[string]any           `yaml:"env"`
+	Defaults repoWorkflowDefaultsYAML `yaml:"defaults"`
+	// Permissions is read only to tell whether a job can publish.
+	Permissions any                            `yaml:"permissions"`
+	Jobs        map[string]repoWorkflowJobYAML `yaml:"jobs"`
+	Problems    []string                       `yaml:"-"`
 }
 
 func (workflow *repoWorkflowYAML) UnmarshalYAML(value *yaml.Node) error {
@@ -234,6 +262,7 @@ type repoWorkflowJobYAML struct {
 	ContinueOnError    any                      `yaml:"continue-on-error"`
 	TimeoutMinutes     any                      `yaml:"timeout-minutes"`
 	Environment        any                      `yaml:"environment"`
+	Permissions        any                      `yaml:"permissions"`
 	StrategyNode       *yaml.Node               `yaml:"-"`
 	Problems           []string                 `yaml:"-"`
 	StaticResolved     bool                     `yaml:"-"`

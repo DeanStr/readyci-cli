@@ -174,7 +174,7 @@ func TestSetupRejectsInvalidRunFlagsBeforeWriting(t *testing.T) {
 }
 
 func TestDetectedSetupUsesExplicitPublicEgress(t *testing.T) {
-	cfg, err := config.ParseProjectConfig([]byte(renderDetectedProjectTemplate(t.TempDir(), "project", "", "remote-ci", []detectedCheck{{Name: "go", Command: "go test ./..."}}, nil, nil, nil)), "generated")
+	cfg, err := config.ParseProjectConfig([]byte(renderDetectedProjectTemplate("project", "", "remote-ci", []detectedCheck{{Name: "go", Command: "go test ./..."}}, nil, nil, nil)), "generated")
 	if err != nil {
 		t.Fatal(err)
 	}

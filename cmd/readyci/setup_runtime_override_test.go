@@ -120,8 +120,16 @@ func TestSetupMovingNodeSelectorIsReviewedAndExplicitRuntimeReplacesIt(t *testin
 	if !preflightapi.RuntimeVersionSatisfies("24.18.0", requirement) || preflightapi.RuntimeVersionSatisfies("24.17.0", requirement) || preflightapi.RuntimeVersionSatisfies("25.0.0", requirement) {
 		t.Fatalf("source constraints were lost: %q", requirement)
 	}
-	_, err = captureStdoutForCLITest(t, func() error {
+	// A preview writes nothing, so it runs beside the saved configuration.
+	// Saving the candidate over it needs --force.
+	again, err := captureStdoutForCLITest(t, func() error {
 		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--preview", "--runtime", "node=24"})
+	})
+	if err != nil || !strings.Contains(again, "--force --runtime node=24 --candidate github-actions:.github/workflows/ci.yml:tests --write-config") {
+		t.Fatalf("preview beside an existing configuration: %v\n%s", err, again)
+	}
+	_, err = captureStdoutForCLITest(t, func() error {
+		return setupCommand([]string{"--candidate", "github-actions:.github/workflows/ci.yml:tests", "--write-config", "--runtime", "node=24"})
 	})
 	if err == nil || !strings.Contains(err.Error(), "--force") {
 		t.Fatalf("existing configuration must require explicit regeneration: %v", err)

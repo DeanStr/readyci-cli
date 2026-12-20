@@ -151,7 +151,7 @@ func guidedSetup(options setupOptions, input io.Reader, output io.Writer, yes bo
 }
 
 func guidedPreparation(command string) string {
-	if command == setupPythonVenvPreparation {
+	if setupGeneratedVenv(command) {
 		return "Create a fresh Python virtual environment"
 	}
 	return command
@@ -185,7 +185,7 @@ func printSetupProposal(output io.Writer, report setupReport, cfg config.Project
 		}
 		for _, item := range mergeSetupUnresolved(report.generatedItems, e.Unresolved) {
 			switch item.Kind {
-			case setupUnresolvedPackageConfigExcluded, setupUnresolvedRuntimeDeclarationNotApplied, setupUnresolvedRuntimeFamilyUnsupported:
+			case setupUnresolvedPackageConfigExcluded, setupUnresolvedRuntimeDeclarationNotApplied, setupUnresolvedRuntimeFamilyUnsupported, setupUnresolvedTestScopeUndetermined:
 				fmt.Fprintln(output, "  Review      ", item.Detail)
 			}
 		}

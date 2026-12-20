@@ -132,8 +132,12 @@ checks:
 	if report.Source != "github-actions" || !importReportHasName(report, "check-ci") || !importReportHasName(report, "check-db") {
 		t.Fatalf("import report = %+v, want check-ci and check-db GitHub Actions candidates", report)
 	}
-	if importReportHasName(report, "deploy-api") || importReportHasName(report, "build-release") || importReportHasName(report, "release-cli") {
-		t.Fatalf("import report = %+v, should not suggest deployment or publishing jobs as checks", report)
+	if importReportHasName(report, "deploy-api") || importReportHasName(report, "release-cli") {
+		t.Fatalf("import report = %+v, should not suggest jobs that only deploy or publish as checks", report)
+	}
+	// A build job is not dropped for being part of a release workflow.
+	if !importReportHasName(report, "build-release") {
+		t.Fatalf("import report = %+v, want the release build job listed", report)
 	}
 }
 

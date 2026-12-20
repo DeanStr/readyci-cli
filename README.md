@@ -357,15 +357,13 @@ with `readyci check --dry-run --json NAME`. Read the snapshot-bound result
 from `.git/readyci/git-describe` in the build. The CLI never fetches history. Checkout
 `persist-credentials: false` is supported; checkout credentials are not imported.
 
-Setup prefers root commands. For a single pnpm test with separate `lint` and
-`typecheck` scripts, setup can propose a matching GitHub Actions job that
-adds lint, typechecking or a build before running the same tests.
-If no root command exists, setup can propose one Linux row from a single
-`test` or `tests` matrix triggered by pushes or pull requests. This covers
-conventional Java 17+ Maven and Gradle tests and Python 3 tox runs. Setup uses
-the first eligible row in workflow order. Review the selected version and
-omitted rows in the preview. Running `readyci check` without a configuration
-never selects a workflow on its own.
+Plain `readyci setup` inspects root entrypoints only: root Make targets, Go
+and Rust manifests and Node.js test scripts. It never imports a GitHub Actions
+job by itself. When the repository has workflows, the proposal says that their
+jobs are outside it. With no supported root entrypoint, setup reports
+`configuration_required`. Write the check directly or choose a job from the
+inventory. Running `readyci check` without a configuration never selects a
+workflow either.
 
 To choose a workflow or nested Make command yourself, list options and select one ID.
 
@@ -374,6 +372,29 @@ readyci setup --preview --import github-actions --json
 readyci setup --preview --import make --json
 readyci setup --candidate ID
 ```
+
+The inventory annotates jobs and does not hide a test job for what one of its
+steps does. Setup recognizes a short list of literal publish commands, such as
+`npm publish`, `cargo publish` and `gh release create`. A step whose only
+command is one of them is left out of the imported command and named in the
+candidate's `requirements`. A step that runs one together with other commands
+is not translated: the job stays listed, and `--candidate` refuses it and says
+to write the check by hand without the publishing command. Every other step
+is imported as written, including publish commands setup does not recognize.
+When the job can publish, the candidate carries an `imported_command_review`
+item that asks you to read the imported command and remove such steps. A job
+can publish when the `permissions` that apply to it (its own, or the
+workflow's when it sets none) grant write on `contents`, `packages` or
+`id-token`, or when it references a secret other than `GITHUB_TOKEN`. Imported
+checks run without the upstream job's secrets.
+
+A step that pipes before any `set -o pipefail`, redirects output to a file, or
+runs `sudo` or another privileged command is also carried as written with an
+`imported_command_review` item, so its preview is `review_required`. These
+items stay in previews of the saved check until you edit its command or
+steps. A job whose every run step publishes has nothing to import and cannot
+be selected. Inspecting candidates writes nothing and works beside an existing
+configuration. Saving a candidate over that configuration requires `--force`.
 
 The preview for a selected command includes `import_scope`. Saved checks
 record `imported_from` and list omitted jobs in comments. A hand-written
@@ -448,9 +469,12 @@ and test feedback from the intended command in the intended environment. Static
 inspection and the capability preflight establish only the first two. The
 preview's `environment.unresolved` list names what remains unconfirmed, with a
 `kind` (`runtime_declaration_not_applied`, `runtime_family_unsupported`,
-`opaque_entrypoint`, `dependency_preparation_unknown` or
-`upstream_job_not_found`), `check`, `subject`, `source`, optional `declared`
-value and `detail`. The same item produces the
+`opaque_entrypoint`, `dependency_preparation_unknown`,
+`upstream_job_not_found`, `test_scope_undetermined` or
+`imported_command_review`), `check`, `subject`, `source`, optional `declared`
+value and `detail`. A `test_scope_undetermined` item has no `check`: it names
+tests that no proposed check runs, and it stays in previews of the saved
+configuration until you add, remove or edit a check. The same item produces the
 configuration comment and preview note, and selected import candidates carry
 it as `unresolved`. `environment.status` is `ready` only when the runner is
 compatible and nothing is unresolved; otherwise it is `review_required`, while
@@ -481,8 +505,11 @@ check installs dependencies. Unknown projects stop before
 configuration writes or uploads. `readyci setup --print --detect=false` supplies
 an empty scaffold without an invented command. Node detection accepts simple
 root scripts such as `node --test` or `vitest run`. For custom dispatch or
-workspace selection, preview reports `configuration_required`. Write the full
-test command in the check to preserve its scope.
+workspace selection, setup proposes no Node check and adds a
+`test_scope_undetermined` item that names the script. The other detected
+checks are still proposed. Preview reports `configuration_required` only when
+nothing else is detected. Write the full test command as a check to preserve
+its scope.
 
 Ordinary `run`, `check`, and `affected` executions exclude project secrets unless `--request-secrets` is supplied; server scope and secret-release policy still apply, and automatic dependency preparation always excludes secrets. Human execution displays live test stdout/stderr; `--json` emits only the final result document and `--detach` does not watch. Project secrets are write-only in API/dashboard responses and are injected into the worker environment only for claimed runs in that project. Use `readyci login` for human CLI access; it prints the login URL and opens a browser when possible. Use `readyci login --no-browser` when you want to copy the URL into another browser on the same workstation, including WSL setups where the Windows browser can reach the WSL localhost callback. For SSH or remote terminals, use `readyci login --device`, then open the printed URL in your normal browser and type the printed code; device logins get a narrower credential that cannot create tokens or manage members, secrets or cache purges. Otherwise supply an explicit scoped token via `READYCI_API_TOKEN`. Use explicit scoped `READYCI_API_TOKEN` values for automation or AI coding agents.
 

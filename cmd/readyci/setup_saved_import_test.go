@@ -131,7 +131,7 @@ func TestSetupSavedImportWithoutItsCandidateReportsTheMissingJob(t *testing.T) {
 			want := []setupUnresolvedItem{{
 				Kind: setupUnresolvedUpstreamJobNotFound, Check: "test", Subject: setupSavedImportCandidate,
 				Source: "checks.test.imported_from.candidate",
-				Detail: `checks.test.imported_from names "` + setupSavedImportCandidate + `", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --import github-actions --json --force, or remove imported_from when the check no longer stands for an upstream job.`,
+				Detail: `checks.test.imported_from names "` + setupSavedImportCandidate + `", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --import github-actions --json, or remove imported_from when the check no longer stands for an upstream job.`,
 			}}
 			if !reflect.DeepEqual(saved.Environment.Unresolved, want) {
 				t.Fatalf("unresolved = %+v, want %+v", saved.Environment.Unresolved, want)

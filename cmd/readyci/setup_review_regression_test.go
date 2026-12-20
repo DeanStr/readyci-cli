@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,27 +90,72 @@ func TestSetupAutomaticPreviewResolvesProposalAndCapability(t *testing.T) {
 	}
 }
 
-func TestSetupAmbiguousRootDoesNotOfferOrWritePartialCheck(t *testing.T) {
-	for name, data := range map[string]string{
-		"delegation with a smaller suite": `{"scripts":{"test":"npm run suite","test:unit":"jest"}}`,
-		"managed by hooks":                `{"scripts":{"pretest":"node --test","test":"echo TODO","check":"jest"}}`,
-		"unreadable manifest":             "{",
-		"too large":                       strings.Repeat(" ", setupRuntimeDeclarationLimit) + "{}",
+// An undetermined Node scope leaves the other detected checks in the proposal.
+// The omitted scope keeps every preview of that proposal under review and is
+// recorded in the written configuration.
+func TestSetupUndeterminedNodeScopeKeepsDetectedChecksUnderReview(t *testing.T) {
+	for name, tc := range map[string]struct{ data, subject string }{
+		"unrecognised command":            {`{"scripts":{"test":"tsc && jest"}}`, "package.json scripts.test"},
+		"delegation with a smaller suite": {`{"scripts":{"test":"npm run suite","test:unit":"jest"}}`, "package.json scripts.test"},
+		"managed by hooks":                {`{"scripts":{"pretest":"node --test","test":"echo TODO","check":"jest"}}`, "package.json scripts.test"},
+		"unreadable manifest":             {"{", "root package.json"},
+		"too large":                       {strings.Repeat(" ", setupRuntimeDeclarationLimit) + "{}", "root package.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			options, runs := newGuidedSetupReviewFixture(t) // A Go check could otherwise be selected.
-			writeFileForRepoMapTest(t, "package.json", data)
-			report, err := buildSetupReport(options)
-			if err != nil || report.SelectionStatus != "configuration_required" || !strings.Contains(report.SelectionReason, ".readyci.yml") ||
-				report.Check != "" || report.ProposedConfig != "" || len(report.Checks) != 0 {
-				t.Fatalf("unexpected preview status=%s check=%q reason=%q err=%v", report.SelectionStatus, report.Check, report.SelectionReason, err)
+			options, runs := newGuidedSetupReviewFixture(t)
+			ready, err := buildSetupReport(options)
+			if err != nil || ready.Check != "go" || ready.Environment.Status != "ready" {
+				t.Fatalf("fixture without package.json: check=%q environment=%+v err=%v", ready.Check, ready.Environment, err)
 			}
-			options.WriteConfig = true
-			if _, err := buildSetupReport(options); err == nil {
-				t.Fatal("accepted a partial check")
+			writeFileForRepoMapTest(t, "package.json", tc.data)
+			for _, write := range []bool{false, true} {
+				options.WriteConfig = write
+				report, err := buildSetupReport(options)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if report.SelectionStatus != "selected" || report.Check != "go" || !reflect.DeepEqual(report.Checks, []string{"go"}) {
+					t.Fatalf("selection=%q check=%q checks=%v", report.SelectionStatus, report.Check, report.Checks)
+				}
+				environment := report.Environment
+				if environment.Status != "review_required" || len(environment.Unresolved) != 1 || environment.Unresolved[0].Kind != setupUnresolvedTestScopeUndetermined ||
+					!strings.Contains(environment.Unresolved[0].Detail, tc.subject) {
+					t.Fatalf("environment = %+v", environment)
+				}
 			}
-			if _, err := os.Lstat(".readyci.yml"); !os.IsNotExist(err) || runs.Load() != 0 {
-				t.Fatal("ambiguous detection wrote configuration or created a run")
+			saved, err := os.ReadFile(".readyci.yml")
+			if err != nil || !strings.Contains(string(saved), "Scope review: ") || !strings.Contains(string(saved), tc.subject) || runs.Load() != 0 {
+				t.Fatalf("written configuration lost the omitted scope or a run was created: %v\n%s", err, saved)
+			}
+			// Saving the proposal unchanged does not cover the Node tests, so
+			// a later preview still says so.
+			options.WriteConfig = false
+			later, err := buildSetupReport(options)
+			if err != nil || later.ProposedConfig != "" || later.Check != "go" || later.Environment.Status != "review_required" || len(later.Environment.Unresolved) != 1 ||
+				later.Environment.Unresolved[0].Kind != setupUnresolvedTestScopeUndetermined || !strings.Contains(later.Environment.Unresolved[0].Detail, tc.subject) {
+				t.Fatalf("saved unchanged proposal: %v %+v", err, later.Environment)
+			}
+			// The owner answers it by changing the checks.
+			scopeItem := func(item setupUnresolvedItem) bool { return item.Kind == setupUnresolvedTestScopeUndetermined }
+			for edit, config := range map[string]string{
+				"command edited": strings.Replace(string(saved), `command: "go test ./..."`, `command: "go test ./... && npx jest"`, 1),
+				"check added":    strings.Replace(string(saved), "\nchecks:\n", "\nchecks:\n  node:\n    command: \"npx jest\"\n", 1),
+				"check renamed":  strings.Replace(strings.ReplaceAll(string(saved), `- "go"`, `- "unit"`), "\n  go:\n", "\n  unit:\n", 1),
+			} {
+				if config == string(saved) {
+					t.Fatalf("%s: the fixture edit did not apply:\n%s", edit, saved)
+				}
+				writeFileForRepoMapTest(t, ".readyci.yml", config)
+				edited, err := buildSetupReport(options)
+				if err != nil || slices.ContainsFunc(edited.Environment.Unresolved, scopeItem) {
+					t.Fatalf("%s: %v %+v\n%s", edit, err, edited.Environment, config)
+				}
+			}
+			// So does a script setup recognises.
+			writeFileForRepoMapTest(t, ".readyci.yml", string(saved))
+			writeFileForRepoMapTest(t, "package.json", `{"scripts":{"test":"node --test"}}`)
+			if resolved, err := buildSetupReport(options); err != nil || slices.ContainsFunc(resolved.Environment.Unresolved, scopeItem) {
+				t.Fatalf("recognised script: %v %+v", err, resolved.Environment)
 			}
 		})
 	}

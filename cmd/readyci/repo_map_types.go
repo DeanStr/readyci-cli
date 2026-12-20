@@ -87,28 +87,28 @@ type repoWorkflowMap struct {
 }
 
 type repoWorkflowJob struct {
-	changeJobOrder       int                     // One-based upstream order, zero outside push and pull request jobs.
-	ID                   string                  `json:"id,omitempty"`
-	ScopeUnknown         bool                    `json:"scope_unknown,omitempty"`
-	ParentJobID          string                  `json:"parent_job_id,omitempty"`
-	Matrix               map[string]string       `json:"matrix,omitempty"`
-	Timeout              string                  `json:"timeout,omitempty"`
-	RuntimeRequirements  map[string]string       `json:"runtime_requirements,omitempty"`
-	RuntimePins          map[string]string       `json:"runtime_pins,omitempty"`
-	RuntimeNotes         []string                `json:"runtime_notes,omitempty"`
-	RuntimeUnresolved    []setupUnresolvedItem   `json:"-"`
-	Name                 string                  `json:"name"`
-	RunsOn               []string                `json:"runs_on,omitempty"`
-	Needs                []string                `json:"needs,omitempty"`
-	Commands             []string                `json:"commands,omitempty"`
-	CommandLines         []int                   `json:"command_lines,omitempty"`
-	RunSteps             []repoWorkflowRunStep   `json:"run_steps,omitempty"`
-	Prepare              []string                `json:"prepare,omitempty"`
-	Runtimes             []string                `json:"runtimes,omitempty"`
-	Conditions           []repoWorkflowCondition `json:"conditions,omitempty"`
-	Requirements         []string                `json:"requirements,omitempty"`
-	Unsupported          []string                `json:"unsupported,omitempty"`
-	AutomaticUnsupported []string                `json:"automatic_unsupported,omitempty"`
+	changeJobOrder      int                     // One-based upstream order, zero outside push and pull request jobs.
+	ID                  string                  `json:"id,omitempty"`
+	ScopeUnknown        bool                    `json:"scope_unknown,omitempty"`
+	ParentJobID         string                  `json:"parent_job_id,omitempty"`
+	Matrix              map[string]string       `json:"matrix,omitempty"`
+	Timeout             string                  `json:"timeout,omitempty"`
+	RuntimeRequirements map[string]string       `json:"runtime_requirements,omitempty"`
+	RuntimePins         map[string]string       `json:"runtime_pins,omitempty"`
+	RuntimeNotes        []string                `json:"runtime_notes,omitempty"`
+	RuntimeUnresolved   []setupUnresolvedItem   `json:"-"`
+	PublishAccess       []string                `json:"-"`
+	Name                string                  `json:"name"`
+	RunsOn              []string                `json:"runs_on,omitempty"`
+	Needs               []string                `json:"needs,omitempty"`
+	Commands            []string                `json:"commands,omitempty"`
+	CommandLines        []int                   `json:"command_lines,omitempty"`
+	RunSteps            []repoWorkflowRunStep   `json:"run_steps,omitempty"`
+	Prepare             []string                `json:"prepare,omitempty"`
+	Runtimes            []string                `json:"runtimes,omitempty"`
+	Conditions          []repoWorkflowCondition `json:"conditions,omitempty"`
+	Requirements        []string                `json:"requirements,omitempty"`
+	Unsupported         []string                `json:"unsupported,omitempty"`
 }
 
 type repoWorkflowRunStep struct {
@@ -165,35 +165,36 @@ type repoOpenAPIMap struct {
 }
 
 type repoImportCandidate struct {
-	changeJobOrder       int                   // One-based upstream order, zero outside push and pull request jobs.
-	ScopeUnknown         bool                  `json:"scope_unknown,omitempty"`
-	ParentJobID          string                `json:"parent_job_id,omitempty"`
-	Matrix               map[string]string     `json:"matrix,omitempty"`
-	RunSteps             []repoWorkflowRunStep `json:"run_steps,omitempty"`
-	Prepare              []string              `json:"prepare,omitempty"`
-	Timeout              string                `json:"timeout,omitempty"`
-	RuntimeRequirements  map[string]string     `json:"runtime_requirements,omitempty"`
-	RuntimePins          map[string]string     `json:"runtime_pins,omitempty"`
-	RuntimeNotes         []string              `json:"runtime_notes,omitempty"`
-	Unresolved           []setupUnresolvedItem `json:"unresolved,omitempty"`
-	AutomaticUnsupported []string              `json:"automatic_unsupported,omitempty"`
-	Runtimes             []string              `json:"runtimes,omitempty"`
-	WorkingDirectories   []string              `json:"working_directories,omitempty"`
-	ID                   string                `json:"id,omitempty"`
-	Source               string                `json:"source"`
-	Name                 string                `json:"name"`
-	Command              string                `json:"command,omitempty"`
-	Check                string                `json:"check,omitempty"`
-	Reason               string                `json:"reason,omitempty"`
-	Confidence           float64               `json:"confidence"`
-	Evidence             []string              `json:"evidence,omitempty"`
-	Requirements         []string              `json:"requirements,omitempty"`
-	Unsupported          []string              `json:"unsupported,omitempty"`
+	ScopeUnknown        bool                  `json:"scope_unknown,omitempty"`
+	ParentJobID         string                `json:"parent_job_id,omitempty"`
+	Matrix              map[string]string     `json:"matrix,omitempty"`
+	RunSteps            []repoWorkflowRunStep `json:"run_steps,omitempty"`
+	Prepare             []string              `json:"prepare,omitempty"`
+	Timeout             string                `json:"timeout,omitempty"`
+	RuntimeRequirements map[string]string     `json:"runtime_requirements,omitempty"`
+	RuntimePins         map[string]string     `json:"runtime_pins,omitempty"`
+	RuntimeNotes        []string              `json:"runtime_notes,omitempty"`
+	Unresolved          []setupUnresolvedItem `json:"unresolved,omitempty"`
+	Runtimes            []string              `json:"runtimes,omitempty"`
+	WorkingDirectories  []string              `json:"working_directories,omitempty"`
+	ID                  string                `json:"id,omitempty"`
+	Source              string                `json:"source"`
+	Name                string                `json:"name"`
+	Command             string                `json:"command,omitempty"`
+	Check               string                `json:"check,omitempty"`
+	Reason              string                `json:"reason,omitempty"`
+	Confidence          float64               `json:"confidence"`
+	Evidence            []string              `json:"evidence,omitempty"`
+	Requirements        []string              `json:"requirements,omitempty"`
+	Unsupported         []string              `json:"unsupported,omitempty"`
 	// WorkflowUnresolved is the part of Unresolved that comes from the
 	// upstream job itself (its action runtime selectors) rather than from the
 	// check generated for it. The saved check does not carry these, so setup
 	// re-reads them from the candidate named by checks.<name>.imported_from.
 	WorkflowUnresolved []setupUnresolvedItem `json:"-"`
+	// PublishAccess lists the literal workflow facts that let the upstream
+	// job publish: write permissions and references to secrets.
+	PublishAccess []string `json:"-"`
 }
 
 type repoImportReport struct {

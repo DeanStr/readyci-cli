@@ -804,7 +804,8 @@ func scanShellCall(call *syntax.CallExpr, redirects []*syntax.Redirect, ctx *she
 	if !commandDynamic && commandName == "return" && (len(args) == 1 || !shellFailureTerminates(args)) {
 		ctx.MayReturn = true
 	}
-	if commandDynamic || commandName == "source" || commandName == "." || commandName == "eval" {
+	sourced := (commandName == "source" || commandName == ".") && !shellActivatesVirtualenv(args[1:])
+	if commandDynamic || sourced || commandName == "eval" {
 		// A dynamic name can resolve to a builtin or function. Preserve the
 		// launch directory but do not assume the caller keeps it.
 		*commands = append(*commands, shellCommand{Args: args, Redirects: redirects, Dir: ctx.Dir, DirDynamic: ctx.DirDynamic, CDPath: ctx.CDPath, Physical: ctx.Physical, NodeProduction: ctx.NodeProduction})
@@ -867,6 +868,14 @@ func scanShellCall(call *syntax.CallExpr, redirects []*syntax.Redirect, ctx *she
 	}
 	*commands = append(*commands, shellCommand{Args: args, Redirects: redirects, Dir: ctx.Dir, DirDynamic: ctx.DirDynamic, CDPath: ctx.CDPath, Physical: ctx.Physical, NodeProduction: ctx.NodeProduction})
 	return false
+}
+
+// shellActivatesVirtualenv reports whether the operands of a source command
+// name a Python virtual environment's activation script by a literal path.
+// Activation exports VIRTUAL_ENV and PATH; it does not change the directory.
+func shellActivatesVirtualenv(operands []shellWord) bool {
+	return len(operands) == 1 && !operands[0].Dynamic &&
+		(operands[0].Text == "bin/activate" || strings.HasSuffix(operands[0].Text, "/bin/activate"))
 }
 
 func shellWordsFromSyntax(words []*syntax.Word) []shellWord {

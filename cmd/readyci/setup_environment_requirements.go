@@ -117,16 +117,6 @@ func (inspection *setupRuntimeInspection) inspect(root string, commands []string
 		}
 		sources := map[string]string{}
 		readAt := func(directory, name string, nearest bool) ([]byte, bool) {
-			// Version-manager files supply defaults. An explicit configured or
-			// workflow selection takes precedence; package compatibility bounds
-			// and package-manager integrity declarations remain mandatory.
-			if runtime := setupDefaultRuntimeDeclaration(name); runtime != "" && selected[runtime] != "" && selected[runtime] != "installed" {
-				return nil, false
-			}
-			family := map[string]string{".node-version": "node", ".nvmrc": "node", "package.json": "node", "pnpm-workspace.yaml": "node", "go.mod": "go", ".go-version": "go", ".python-version": "python", "pyproject.toml": "python", "rust-toolchain": "rust", "rust-toolchain.toml": "rust", "Cargo.toml": "rust", ".ruby-version": "ruby", ".java-version": "java", "global.json": "dotnet"}[name]
-			if !scope.runtimes[family] {
-				return nil, false
-			}
 			names, limit := []string{name}, "."
 			if name == "package.json" && scope.runtimes["pnpm"] {
 				names, limit = setupPnpmManifestNames, packageRoot
@@ -181,13 +171,24 @@ func (inspection *setupRuntimeInspection) inspect(root string, commands []string
 			}
 			return data, true
 		}
-		read := func(name string) ([]byte, bool) { return readAt(directory, name, true) }
+		read := func(runtime, name string) ([]byte, bool) {
+			if !scope.runtimes[runtime] {
+				return nil, false
+			}
+			return readAt(directory, name, true)
+		}
+		// An explicit version overrides version-manager defaults, but never
+		// package compatibility bounds or package-manager integrity pins.
+		explicit := func(runtime string) bool { return selected[runtime] != "" && selected[runtime] != "installed" }
 		source := func(name string) string { return sources[name] }
 		for _, declaration := range []struct{ path, runtime string }{
 			{".go-version", "go"}, {".node-version", "node"}, {".nvmrc", "node"}, {".python-version", "python"},
 			{".ruby-version", "ruby"}, {".java-version", "java"}, {"rust-toolchain", "rust"},
 		} {
-			if data, ok := read(declaration.path); ok {
+			if explicit(declaration.runtime) {
+				continue
+			}
+			if data, ok := read(declaration.runtime, declaration.path); ok {
 				var declarations []string
 				for _, line := range strings.Split(string(data), "\n") {
 					value, _, _ := strings.Cut(line, "#")
@@ -202,12 +203,12 @@ func (inspection *setupRuntimeInspection) inspect(root string, commands []string
 				add(declaration.runtime, declarations[0], source(declaration.path))
 			}
 		}
-		if data, ok := read("go.mod"); ok {
+		if data, ok := read("go", "go.mod"); ok {
 			for _, line := range strings.Split(string(data), "\n") {
 				directive, _, _ := strings.Cut(line, "//")
 				fields := strings.Fields(directive)
 				if len(fields) > 0 && (fields[0] == "go" || fields[0] == "toolchain") {
-					if fields[0] == "toolchain" && selected["go"] != "" && selected["go"] != "installed" {
+					if fields[0] == "toolchain" && explicit("go") {
 						continue
 					}
 					if len(fields) != 2 {
@@ -225,7 +226,10 @@ func (inspection *setupRuntimeInspection) inspect(root string, commands []string
 			{"rust-toolchain.toml", "channel", "rust", []string{"toolchain"}}, {"Cargo.toml", "rust-version", "rust", []string{"package", "workspace.package"}},
 			{"pyproject.toml", "requires-python", "python", []string{"project"}},
 		} {
-			if data, ok := read(declaration.path); ok {
+			if declaration.path == "rust-toolchain.toml" && explicit("rust") {
+				continue
+			}
+			if data, ok := read(declaration.runtime, declaration.path); ok {
 				values, err := setupTOMLRuntimeValues(string(data), declaration.tables, declaration.key)
 				if err != nil {
 					warnings = append(warnings, "runtime declaration requires explicit configuration: "+source(declaration.path)+" ("+declaration.key+")")
@@ -235,7 +239,7 @@ func (inspection *setupRuntimeInspection) inspect(root string, commands []string
 				}
 			}
 		}
-		if data, ok := read("package.json"); ok {
+		if data, ok := read("node", "package.json"); ok {
 			inspection.packageConfigs = appendUniqueString(inspection.packageConfigs, source("package.json"))
 			// Development constraints can narrow the owning workspace's
 			// explicit pin. Only a packageManager field replaces that pin.
@@ -367,7 +371,7 @@ func (inspection *setupRuntimeInspection) inspect(root string, commands []string
 				warnings = append(warnings, "invalid package runtime declaration: "+source("package.json"))
 			}
 		}
-		if data, ok := read("global.json"); ok {
+		if data, ok := read("dotnet", "global.json"); ok {
 			var global struct {
 				SDK struct {
 					Version string `json:"version"`
@@ -421,25 +425,6 @@ func setupRuntimeWorkspacePatternsSupported(patterns []string) bool {
 		}
 	}
 	return true
-}
-
-func setupDefaultRuntimeDeclaration(name string) string {
-	switch name {
-	case ".nvmrc", ".node-version":
-		return "node"
-	case ".go-version":
-		return "go"
-	case ".python-version":
-		return "python"
-	case "rust-toolchain", "rust-toolchain.toml":
-		return "rust"
-	case ".ruby-version":
-		return "ruby"
-	case ".java-version":
-		return "java"
-	default:
-		return ""
-	}
 }
 
 // Parse only the supported declaration tables and string fields. Unrelated
