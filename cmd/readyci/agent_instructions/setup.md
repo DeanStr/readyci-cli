@@ -61,6 +61,11 @@ checks:
 - Join the commands of a multi-line command with `&&` or start with `set -e`.
   Otherwise a failed `cd` goes unchecked and the preview reports a dynamic
   working directory instead of the runtime requirements.
+- The workspace disk has about 8 GB free. Send larger build output to `/tmp`,
+  for example `CARGO_TARGET_DIR=/tmp/target`, and raise `runner_size` until it
+  fits: `/tmp` holds 8, 16, 32 or 64 GiB from `small` to `xlarge`. To keep the
+  output between runs, list its directory in `cache.paths` and set
+  `cache.size` instead.
 
 ## RubyGems updates
 
