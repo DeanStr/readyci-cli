@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -98,9 +99,64 @@ func TestWorkflowStepPublishesIsALiteralCheck(t *testing.T) {
 		"gem build fixture.gemspec":             false,
 		"echo 'run npm publish to release'":     false,
 		"docker build .":                        false,
+		"poetry publish":                        true,
+		"poetry publish --build":                true,
+		"twine upload dist/*":                   true,
+		"python -m twine upload dist/*":         true,
+		"bundle exec rake test release":         true,
+		"npm run publish":                       false,
+		"pnpm test --reporter publish":          false,
+		// Words after -- belong to the script the command runs.
+		"npm --silent test -- publish": false,
+		"poetry build":                 false,
+		"twine check dist/*":           false,
+		// A nested shell is not read.
+		`bash -c "npm publish"`: false,
 	} {
-		if got := reviewWorkflowStep(command).publishes; got != want {
-			t.Errorf("reviewWorkflowStep(%q).publishes = %v, want %v", command, got, want)
+		if review := reviewWorkflowStep(command, false); review.publishes != want || !want && review.refused != "" {
+			t.Errorf("reviewWorkflowStep(%q): publishes = %v, refused = %q, want publishes %v", command, review.publishes, review.refused, want)
+		}
+	}
+	// Past an option the subcommand is a guess: the option may take the next
+	// word as its value. The command is neither left out nor imported.
+	for _, command := range []string{
+		"pnpm -r publish --no-git-checks",
+		"npm --access public publish",
+		"pnpm --filter ./pkg publish",
+		"docker --config /tmp/cfg push img",
+		"pnpm -r test publish",
+		"yarn --silent test publish",
+	} {
+		if review := reviewWorkflowStep(command, false); review.publishes || !strings.Contains(review.refused, "may publish") {
+			t.Errorf("reviewWorkflowStep(%q): publishes = %v, refused = %q, want an uncertain refusal", command, review.publishes, review.refused)
+		}
+	}
+	// A task runner takes several tasks in one command. The publishing task
+	// cannot be left out without the others, so the command is mixed.
+	// Maven's deploy phase runs every phase before it, tests included, so it
+	// is never a command that only publishes.
+	const together, lifecycle = "together with other commands", "Maven's deploy phase"
+	for command, want := range map[string]string{
+		"./gradlew check publish":                    together,
+		"./gradlew --no-daemon build publishPlugins": together,
+		"bundle exec rake test release":              together,
+		"rake spec release:rubygem_push":             together,
+		"mvn verify deploy:deploy-file -Dfile=a.jar": together,
+		"mvn -B deploy":                              lifecycle,
+		"mvn clean verify deploy":                    lifecycle,
+		"mvn -B -ntp deploy -DskipTests":             lifecycle,
+		"mvn -B deploy -s settings.xml -P release":   lifecycle,
+		"mvn --settings ci/settings.xml deploy":      lifecycle,
+		"./gradlew publish":                          "",
+		"./gradlew publish --no-daemon -Pversion=1":  "",
+		"mvn deploy:deploy-file -Dfile=a.jar":        "",
+		"mvn -s deploy deploy:deploy-file":           "",
+		"bundle exec rake release":                   "",
+		"rake release[remote] VERSION=1.2":           "",
+	} {
+		review := reviewWorkflowStep(command, false)
+		if !review.publishes || (want == "") != (review.refused == "") || !strings.Contains(review.refused, want) {
+			t.Errorf("reviewWorkflowStep(%q): publishes = %v, refused = %q, want %q", command, review.publishes, review.refused, want)
 		}
 	}
 }
@@ -108,11 +164,15 @@ func TestWorkflowStepPublishesIsALiteralCheck(t *testing.T) {
 // Shell that setup cannot vouch for is carried as written with one review
 // item. It makes the preview review_required; it does not refuse the import.
 func TestImportCarriesShellStepsAsWrittenWithAReviewItem(t *testing.T) {
-	for _, tc := range []struct{ name, steps, carried, subject, detail string }{
-		{"pipeline", "      - run: go test ./... 2>&1 | tee test.log\n", "bash -e -c 'go test ./... 2>&1 | tee test.log'", "pipeline", "pipefail"},
-		{"redirect", "      - run: go test ./... > test.log\n", "bash -e -c 'go test ./... > test.log'", "redirect", "missing from the run log"},
-		{"sudo", "      - run: sudo apt-get install -y libfoo\n      - run: go test ./...\n", "bash -e -c 'sudo apt-get install -y libfoo'", "sudo", "Ready CI jobs have no sudo"},
-		{"docker", "      - run: docker compose up -d\n      - run: go test ./...\n", "bash -e -c 'docker compose up -d'", "docker", "docker: true"},
+	for _, tc := range []struct{ name, steps, step, carried, subject, detail string }{
+		{"pipeline", "      - run: go test ./... 2>&1 | tee test.log\n", "0", "bash -e -c 'go test ./... 2>&1 | tee test.log'", "pipeline", "pipefail"},
+		{"redirect", "      - run: go test ./... > test.log\n", "0", "bash -e -c 'go test ./... > test.log'", "redirect", "missing from the run log"},
+		{"sudo", "      - run: sudo apt-get install -y libfoo\n      - run: go test ./...\n", "0", "bash -e -c 'sudo apt-get install -y libfoo'", "sudo", "Ready CI jobs have no sudo"},
+		{"docker", "      - run: go test ./...\n      - run: docker compose up -d\n", "1", "bash -e -c 'docker compose up -d'", "docker", "docker: true"},
+		// A script handed to another shell is not read, so its pipeline and
+		// any publish command in it go unseen. The step says so once.
+		{"nested shell", "      - run: bash -c \"go test ./... | tee test.log\"\n", "0", `bash -e -c 'bash -c "go test ./... | tee test.log"'`, "nested-shell", "setup does not read that script"},
+		{"nested shell after options", "      - run: timeout 5m sh -euc \"npm publish\"\n      - run: go test ./...\n", "0", `bash -e -c 'timeout 5m sh -euc "npm publish"'`, "nested-shell", "setup does not read that script"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -126,7 +186,7 @@ func TestImportCarriesShellStepsAsWrittenWithAReviewItem(t *testing.T) {
 					review = append(review, item)
 				}
 			}
-			if len(review) != 1 || review[0].Subject != tc.subject || review[0].Source != ".github/workflows/ci.yml:7" || review[0].Check != "test" ||
+			if len(review) != 1 || review[0].Subject != tc.subject || review[0].Source != "checks.test.steps["+tc.step+"]" || review[0].Check != "test" ||
 				!strings.Contains(review[0].Detail, tc.detail) || !strings.HasPrefix(review[0].Note(), "Import review: ") {
 				t.Fatalf("review items = %+v", review)
 			}
@@ -138,7 +198,8 @@ func TestImportCarriesShellStepsAsWrittenWithAReviewItem(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if steps := cfg.Checks["test"].Steps; len(steps) == 0 || steps[0].Command != tc.carried || !strings.Contains(template, review[0].Note()) {
+			index, _ := strconv.Atoi(tc.step)
+			if steps := cfg.Checks["test"].Steps; len(steps) <= index || steps[index].Command != tc.carried || !strings.Contains(template, review[0].Note()) {
 				t.Fatalf("command was not carried as written with its note:\n%s", template)
 			}
 			// One coherent note: nothing else annotates or blocks the step.
@@ -157,6 +218,7 @@ func TestImportCarriesShellStepsAsWrittenWithAReviewItem(t *testing.T) {
 		"pipefail in the step":  "      - run: |\n          set -o pipefail\n          go test ./... | tee test.log\n",
 		"output discarded":      "      - run: go vet ./... > /dev/null 2>&1\n      - run: go test ./...\n",
 		"input and here-string": "      - run: go run ./cmd/tool < input.txt\n      - run: go test ./...\n",
+		"words after --":        "      - run: npm ci\n      - run: npm --silent test -- publish\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := importAnnotationCandidate(t, t.TempDir(), steps)
@@ -192,41 +254,68 @@ func TestImportedCommandReviewKeepsThePreviewUnderReview(t *testing.T) {
 		if report.SelectionStatus != "selected" || environment.Status != "review_required" || len(environment.Unresolved) != 1 || environment.Unresolved[0].Kind != setupUnresolvedImportedCommandReview {
 			t.Fatalf("%q: selection=%q environment=%+v", steps, report.SelectionStatus, environment)
 		}
-		if !strings.Contains(report.ProposedConfig, "Import review: the run step on line ") {
+		if !strings.Contains(report.ProposedConfig, "Import review: step 1 (step-1) of checks.test ") {
 			t.Fatalf("%q: the generated configuration does not carry the review note:\n%s", steps, report.ProposedConfig)
 		}
 	}
-	// The item describes the imported command, so saving it unchanged does
-	// not answer it. Editing the command does: the owner has taken it over.
+	// The items are read from the check's own commands, so a saved check
+	// reports what its proposal reported.
 	report := preview("      - run: go test ./... 2>&1 | tee test.log\n")
-	writeFileForRepoMapTest(t, ".readyci.yml", report.ProposedConfig)
 	saved := options
 	saved.ImportCandidate = ""
-	later, err := buildSetupReport(saved)
-	if err != nil || later.Check != "test" || later.Environment.Status != "review_required" || len(later.Environment.Unresolved) != 1 ||
-		!reflect.DeepEqual(later.Environment.Unresolved, report.Environment.Unresolved) {
-		t.Fatalf("saved unchanged import: %v %+v", err, later.Environment)
+	later := func(config string) setupEnvironmentReport {
+		t.Helper()
+		writeFileForRepoMapTest(t, ".readyci.yml", config)
+		report, err := buildSetupReport(saved)
+		if err != nil || report.Check != "test" || report.Environment == nil {
+			t.Fatalf("saved check: %v %+v", err, report)
+		}
+		return *report.Environment
 	}
-	for name, edit := range map[string][2]string{
-		"pipefail added":   {"bash -e -c 'go test ./... 2>&1 | tee test.log'", "bash -eo pipefail -c 'go test ./... 2>&1 | tee test.log'"},
-		"command replaced": {"bash -e -c 'go test ./... 2>&1 | tee test.log'", "go test ./..."},
-		"step environment": {`CI: "true"`, `CI: "1"`},
+	unchanged := func(name string, environment setupEnvironmentReport) {
+		t.Helper()
+		if environment.Status != "review_required" || !reflect.DeepEqual(environment.Unresolved, report.Environment.Unresolved) {
+			t.Fatalf("%s: the pipeline item was lost or changed: %+v", name, environment)
+		}
+	}
+	unchanged("saved as proposed", later(report.ProposedConfig))
+	const carried = "bash -e -c 'go test ./... 2>&1 | tee test.log'"
+	edit := func(old, new string) string {
+		t.Helper()
+		if !strings.Contains(report.ProposedConfig, old) {
+			t.Fatalf("the proposal lacks %q:\n%s", old, report.ProposedConfig)
+		}
+		return strings.Replace(report.ProposedConfig, old, new, 1)
+	}
+	// An edit that leaves the pipe unprotected does not answer the item.
+	unchanged("step environment edited", later(edit(`CI: "true"`, `CI: "1"`)))
+	// Protecting or removing the pipe does.
+	for name, command := range map[string]string{
+		"pipefail by the shell": "bash -eo pipefail -c 'go test ./... 2>&1 | tee test.log'",
+		"pipefail in the step":  `bash -e -c 'set -o pipefail; go test ./... 2>&1 | tee test.log'`,
+		"command replaced":      "go test ./...",
 	} {
-		if !strings.Contains(report.ProposedConfig, edit[0]) {
-			t.Fatalf("%s: the proposal lacks %q:\n%s", name, edit[0], report.ProposedConfig)
-		}
-		writeFileForRepoMapTest(t, ".readyci.yml", strings.Replace(report.ProposedConfig, edit[0], edit[1], 1))
-		edited, err := buildSetupReport(saved)
-		if err != nil || edited.Check != "test" || edited.Environment.Status != "ready" || len(edited.Environment.Unresolved) != 0 {
-			t.Fatalf("%s: an edited import still carries the import's items: %v %+v", name, err, edited.Environment)
+		if environment := later(edit(carried, command)); environment.Status != "ready" || len(environment.Unresolved) != 0 {
+			t.Fatalf("%s: the answered item is still reported: %+v", name, environment)
 		}
 	}
-	// The workflow can change after the save. The saved command is then no
-	// longer what the import generates, so the items describe another command.
+	// A command the owner wrote is read the same way.
+	if environment := later(edit(carried, "go test ./... | tee other.log")); len(environment.Unresolved) != 1 || environment.Unresolved[0].Subject != "pipeline" {
+		t.Fatalf("hand-written pipeline: %+v", environment)
+	}
+	// The saved check runs its own commands whatever the workflow does later:
+	// another step is added, the piped step changes, the job is removed.
 	writeFileForRepoMapTest(t, ".readyci.yml", report.ProposedConfig)
-	writeFileForRepoMapTest(t, ".github/workflows/ci.yml", importAnnotationWorkflow("      - run: go test ./... 2>&1 | tee other.log\n"))
-	if moved, err := buildSetupReport(saved); err != nil || len(moved.Environment.Unresolved) != 0 {
-		t.Fatalf("items of a changed upstream step were attached to the saved command: %v %+v", err, moved.Environment)
+	for name, steps := range map[string]string{
+		"unrelated upstream step": "      - run: echo unrelated\n      - run: go test ./... 2>&1 | tee test.log\n",
+		"upstream step changed":   "      - run: go test ./... 2>&1 | tee other.log\n",
+	} {
+		writeFileForRepoMapTest(t, ".github/workflows/ci.yml", importAnnotationWorkflow(steps))
+		moved, err := buildSetupReport(saved)
+		if err != nil || moved.Environment == nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		unchanged(name, *moved.Environment)
 	}
 }
 
@@ -282,22 +371,35 @@ func TestImportPreviewDoesNotRequireForceBesideAnExistingConfiguration(t *testin
 // publishing. The job stays listed and the candidate says what to do.
 func TestImportRefusesAStepThatMixesPublishingWithOtherCommands(t *testing.T) {
 	const reason = "runs a publishing command together with other commands and is not translated; write the check by hand from the listed steps and leave the publishing command out"
+	const lifecycle = "runs Maven's deploy phase, which builds and tests before it publishes, and is not translated; write the check by hand from the listed steps with a phase that stops before deploy, such as verify"
+	const uncertain = "may publish: a publishing subcommand follows options that setup does not interpret. It is not translated; write the check by hand from the listed steps and leave the command out if it publishes"
 	for name, tc := range map[string]struct {
-		steps string
-		line  int
+		steps   string
+		line    int
+		publish string
+		reason  string
 	}{
-		"tests then a guarded publish": {"      - run: go mod download\n      - run: |\n          go test ./...\n          if [ \"$GITHUB_REF_TYPE\" = tag ]; then npm publish; fi\n", 9},
-		"one line":                     {"      - run: go test ./... && npm publish\n", 7},
-		"directory change":             {"      - run: go test ./...\n      - run: cd pkg && npm publish\n", 8},
+		"tests then a guarded publish": {"      - run: go mod download\n      - run: |\n          go test ./...\n          if [ \"$GITHUB_REF_TYPE\" = tag ]; then npm publish; fi\n", 9, "npm publish", reason},
+		"one line":                     {"      - run: go test ./... && npm publish\n", 7, "npm publish", reason},
+		"directory change":             {"      - run: go test ./...\n      - run: cd pkg && npm publish\n", 8, "npm publish", reason},
+		// One command, several tasks: leaving it out would drop the tests.
+		"gradle tasks": {"      - run: java -version\n      - run: ./gradlew check publish\n", 8, "./gradlew check publish", reason},
+		"rake tasks":   {"      - run: ruby --version\n      - run: bundle exec rake test release\n", 8, "bundle exec rake test release", reason},
+		// The deploy phase tests by itself, with or without other phases.
+		"maven phases":       {"      - run: java -version\n      - run: mvn clean verify deploy\n", 8, "mvn clean verify deploy", lifecycle},
+		"maven deploy alone": {"      - run: java -version\n      - run: mvn -B deploy\n", 8, "mvn -B deploy", lifecycle},
+		// The word after an option is its value or the subcommand.
+		"test argument or subcommand": {"      - run: pnpm install\n      - run: pnpm -r test publish\n", 8, "pnpm -r test publish", uncertain},
+		"option before publish":       {"      - run: go test ./...\n      - run: npm --access public publish\n", 8, "npm --access public publish", uncertain},
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := importAnnotationCandidate(t, t.TempDir(), tc.steps)
-			want := fmt.Sprintf("the run step on line %d %s", tc.line, reason)
+			want := fmt.Sprintf("the run step on line %d %s", tc.line, tc.reason)
 			if !containsString(candidate.Unsupported, want) {
 				t.Fatalf("unsupported = %q, want %q", candidate.Unsupported, want)
 			}
 			// Every step stays listed for the hand-written check.
-			if listed := strings.Count(tc.steps, "- run:"); len(candidate.RunSteps) != listed || !strings.Contains(candidate.Command, "npm publish") {
+			if listed := strings.Count(tc.steps, "- run:"); len(candidate.RunSteps) != listed || !strings.Contains(candidate.Command, tc.publish) {
 				t.Fatalf("listed steps = %+v, want all %d", candidate.RunSteps, listed)
 			}
 			for _, requirement := range candidate.Requirements {
@@ -316,6 +418,11 @@ func TestImportRefusesAStepThatMixesPublishingWithOtherCommands(t *testing.T) {
 	if len(candidate.Unsupported) != 0 || len(candidate.RunSteps) != 1 || candidate.RunSteps[0].Command != "go test ./..." {
 		t.Fatalf("publish-only step: %+v", candidate)
 	}
+	// A word after -- is an argument of the script, so the tests are imported.
+	candidate = importAnnotationCandidate(t, t.TempDir(), "      - run: npm ci\n      - run: npm --silent test -- publish\n")
+	if len(candidate.Unsupported) != 0 || len(candidate.RunSteps) != 2 || candidate.RunSteps[1].Command != "npm --silent test -- publish" {
+		t.Fatalf("test argument named publish: %+v", candidate)
+	}
 }
 
 // A pipeline is protected by a set command that enables pipefail before it or
@@ -333,6 +440,11 @@ func TestImportedPipelineReviewReadsShellWords(t *testing.T) {
 		"set -e -u -o pipefail\ngo test ./... | tee test.log":            false,
 		"set -o errexit -o pipefail && go test ./... | tee test.log":     false,
 		"go test ./...\nset -euo pipefail\ngo vet ./... | tee vet.log":   false,
+		// Only a set command that always runs protects the pipeline.
+		"(set -euo pipefail; echo preparing)\ngo test ./... | tee test.log":                  true,
+		"if [ -n \"$DEBUG\" ]; then set -o pipefail; fi\ngo test ./... | tee test.log":       true,
+		"strict() { set -o pipefail; }\ngo test ./... | tee test.log":                        true,
+		"set -o pipefail\nif [ -n \"$LAX\" ]; then set +o pipefail; fi\ngo test ./... | tee": true,
 	} {
 		steps := "      - run: |\n          " + strings.ReplaceAll(run, "\n", "\n          ") + "\n"
 		candidate := importAnnotationCandidate(t, t.TempDir(), steps)
@@ -344,10 +456,28 @@ func TestImportedPipelineReviewReadsShellWords(t *testing.T) {
 			t.Errorf("%q: pipeline item = %v, want %v (unsupported %q)", run, got, flagged, candidate.Unsupported)
 		}
 	}
-	for _, shell := range []string{"bash", "bash -eo pipefail {0}"} {
-		candidate := importAnnotationCandidate(t, t.TempDir(), "      - run: go test ./... | tee pipefail.log\n        shell: "+shell+"\n")
-		if len(candidate.Unresolved) != 0 {
-			t.Fatalf("shell: %s runs with pipefail: %+v", shell, candidate.Unresolved)
+	// Only a script given with -c is a nested shell; a script file is not.
+	for command, want := range map[string]bool{
+		`bash -c "go test ./..."`:              true,
+		`sh -ec 'go test ./...'`:               true,
+		`bash -o pipefail -c 'go test ./...'`:  true,
+		`env CI=1 bash -c "$SCRIPT"`:           true,
+		"bash scripts/test.sh":                 false,
+		"bash -eo pipefail scripts/test.sh -c": false,
+		"go test ./... -c":                     false,
+	} {
+		if got := reviewWorkflowStep(command, false).nested; got != want {
+			t.Errorf("reviewWorkflowStep(%q).nested = %v, want %v", command, got, want)
+		}
+	}
+	if candidate := importAnnotationCandidate(t, t.TempDir(), "      - run: go test ./... | tee pipefail.log\n        shell: bash\n"); len(candidate.Unresolved) != 0 {
+		t.Fatalf("shell: bash runs with pipefail: %+v", candidate.Unresolved)
+	}
+	// The step can turn off what its shell turned on.
+	for _, run := range []string{"set +o pipefail\n          go test ./... | tee test.log", "if [ -n \"$LAX\" ]; then set +o pipefail; fi\n          go test ./... | tee test.log"} {
+		candidate := importAnnotationCandidate(t, t.TempDir(), "      - shell: bash\n        run: |\n          "+run+"\n")
+		if len(candidate.Unresolved) != 1 || candidate.Unresolved[0].Subject != "pipeline" {
+			t.Fatalf("%q under shell: bash: %+v", run, candidate.Unresolved)
 		}
 	}
 }
@@ -388,11 +518,11 @@ func TestImportBackstopsUnrecognisedPublishCommands(t *testing.T) {
 	const writable = "on: [push, pull_request]\npermissions:\n  contents: write\njobs:\n  test:\n" + job
 	const readOnly = "on: [push, pull_request]\npermissions:\n  contents: read\njobs:\n  test:\n" + job
 	for _, publish := range []string{
-		"pnpm -r publish --no-git-checks",
-		"npm --access public publish",
 		`bash -c "npm publish"`,
-		"poetry publish",
-		"python -m twine upload dist/*",
+		"npx semantic-release",
+		"hatch publish",
+		"./scripts/publish.sh",
+		"uv publish",
 	} {
 		candidate, items := backstop(t, writable+steps("go test ./...", publish))
 		if len(candidate.Unsupported) != 0 || len(candidate.RunSteps) != 2 || !strings.Contains(candidate.Command, publish) {
@@ -447,14 +577,14 @@ func TestImportBackstopsUnrecognisedPublishCommands(t *testing.T) {
 func TestImportBackstopKeepsThePreviewUnderReview(t *testing.T) {
 	options, _ := newGuidedSetupReviewFixture(t)
 	options.ImportCandidate = "github-actions:.github/workflows/ci.yml:test"
-	writeFileForRepoMapTest(t, ".github/workflows/ci.yml", "on: [push, pull_request]\npermissions:\n  contents: write\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: go test ./...\n      - run: poetry publish\n")
+	writeFileForRepoMapTest(t, ".github/workflows/ci.yml", "on: [push, pull_request]\npermissions:\n  contents: write\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: go test ./...\n      - run: uv publish\n")
 	report, err := buildSetupReport(options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	environment := report.Environment
 	if environment.Status != "review_required" || len(environment.Unresolved) != 1 || environment.Unresolved[0].Subject != "publishing" ||
-		!strings.Contains(report.ProposedConfig, "poetry publish") || !strings.Contains(report.ProposedConfig, "Import review: Ready CI leaves out only the publish commands it recognises literally") {
+		!strings.Contains(report.ProposedConfig, "uv publish") || !strings.Contains(report.ProposedConfig, "Import review: Ready CI leaves out only the publish commands it recognises literally") {
 		t.Fatalf("environment = %+v\n%s", environment, report.ProposedConfig)
 	}
 }

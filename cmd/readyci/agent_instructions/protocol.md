@@ -25,6 +25,9 @@ readyci check --dry-run --json CHECK
 Review `environment.blockers`, `unresolved`, `warnings`, commands, network
 and `sync.omitted_tracked_files`. With `runtime_status: not_checked`,
 availability is unknown. Match advertised runtimes to upstream matrix entries.
+If the runner cannot supply the exact version a job pins, use the nearest
+available version, report both versions and continue. An unreported
+substitution is a false claim.
 
 Resolve blockers, then run `readyci check --json CHECK`. Confirm executed
 cases in `readyci runs tests --json RUN_ID` or nonzero test counts or passing

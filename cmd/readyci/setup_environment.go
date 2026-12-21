@@ -566,26 +566,29 @@ func setupSavedScopeReview(root string, cfg config.ProjectConfig) []setupUnresol
 // configuration report the same items and a changed workflow reports its
 // current ones.
 func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, name string, scope *setupImportScope, requirements map[string]string) []setupUnresolvedItem {
+	imported := check.ImportedFrom
+	if scope == nil && imported == nil {
+		return nil // The check names no upstream job.
+	}
+	// The check runs its own commands, whatever the workflow says today.
+	commands := setupCheckCommandReview(name, check.Command, check.Steps, check.Docker != nil && *check.Docker)
 	if scope != nil {
 		// The configuration is this run's import proposal; its candidate was
 		// just analyzed with the same runtime pins.
 		selected := scope.Selected
-		return setupImportedJobUnresolved(selected, selected.RuntimePins, requirements, name)
-	}
-	imported := check.ImportedFrom
-	if imported == nil {
-		return nil // The check names no upstream job.
+		return mergeSetupUnresolved(setupImportedJobUnresolved(selected, selected.RuntimePins, requirements, name), commands, setupUnresolvedForCheck(setupPublishAccessReview(selected), name))
 	}
 	// Re-read without the recorded pins: each pin is checked against the
 	// check below instead of being trusted.
 	for _, candidate := range setupImportCandidates(root, "", nil) {
 		if candidate.ID == imported.Candidate {
-			items := setupImportedJobUnresolved(candidate, imported.RuntimePins, requirements, name)
-			// The import's review of its command stands while the check
-			// still runs that command. An edited command is the owner's.
+			items := mergeSetupUnresolved(setupImportedJobUnresolved(candidate, imported.RuntimePins, requirements, name), commands)
+			// What the job is able to publish is a fact about the import.
+			// It stands while the check is still the one the import
+			// generates. An edited command is the owner's.
 			generated, _ := setupImportedProposal(root, setupOptions{Profile: "remote-ci"}, "generated", candidate)
 			if setupSavedChecksMatch(map[string]config.CheckConfig{setupImportCheckName(candidate): check}, generated) {
-				items = mergeSetupUnresolved(items, setupUnresolvedForCheck(setupImportedCommandReview(candidate), name))
+				items = mergeSetupUnresolved(items, setupUnresolvedForCheck(setupPublishAccessReview(candidate), name))
 			}
 			return items
 		}
@@ -594,10 +597,10 @@ func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, name
 	// verification job, or the ID was never right. The check still runs exactly
 	// as written, so this is a review item rather than a failure. Staying
 	// silent would let a stale or mistyped ID switch the comparison off.
-	return setupUnresolvedForCheck([]setupUnresolvedItem{{
+	return mergeSetupUnresolved(setupUnresolvedForCheck([]setupUnresolvedItem{{
 		Kind: setupUnresolvedUpstreamJobNotFound, Subject: imported.Candidate, Source: "checks." + name + ".imported_from.candidate",
 		Detail: "checks." + name + ".imported_from names " + strconv.Quote(imported.Candidate) + ", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --import github-actions --json, or remove imported_from when the check no longer stands for an upstream job.",
-	}}, name)
+	}}, name), commands)
 }
 
 // setupSavedChecksMatch reports whether the saved checks are the ones in a

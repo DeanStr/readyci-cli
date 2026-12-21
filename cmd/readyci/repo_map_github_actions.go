@@ -118,9 +118,9 @@ func scanWorkflowJob(cwd string, workflow repoWorkflowYAML, name string, parsedJ
 	for _, step := range parsedJob.Steps {
 		if strings.TrimSpace(step.Run) != "" {
 			runSteps++
-			switch review := reviewWorkflowStep(step.Run); {
-			case review.mixed:
-				mixed = append(mixed, fmt.Sprintf("the run step on line %d runs a publishing command together with other commands and is not translated; write the check by hand from the listed steps and leave the publishing command out", step.RunLine))
+			switch review := reviewWorkflowStep(step.Run, false); {
+			case review.refused != "":
+				mixed = append(mixed, fmt.Sprintf("the run step on line %d %s", step.RunLine, review.refused))
 			case review.publishes:
 				publishing = append(publishing, fmt.Sprintf("The run step on line %d publishes or deploys. It is not imported.", step.RunLine))
 				continue

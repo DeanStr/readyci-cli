@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -302,7 +303,8 @@ var workflowOperations = [][]string{
 	{"gh", "release", "upload"},
 	{"gh", "release", "delete-asset"},
 	{"cargo", "publish"},
-	{"rake", "release"},
+	{"poetry", "publish"},
+	{"twine", "upload"},
 	{"docker", "push"},
 	{"kubectl", "apply"},
 	{"terraform", "apply"},
@@ -339,25 +341,48 @@ func timeoutCommand(args []shellWord) []shellWord {
 // annotates an import; it never decides whether a job is listed.
 type workflowStepReview struct {
 	unparsed bool
-	// publishes: a recognised publish command. mixed: it shares the step
-	// with another command, so the step can be neither left out nor run.
-	publishes, mixed bool
+	// publishes: a recognised publish command.
+	publishes bool
+	// refused says why the step can be neither left out nor run as written:
+	// it publishes and does something else, or it may publish. Empty otherwise.
+	refused string
 	// pipes: a pipeline that no earlier set command protects with pipefail.
 	pipes     bool
 	redirects bool
+	// nested: a script handed to another shell with -c, which is not read.
+	nested bool
 	// The first privileged or container executable, such as sudo or docker.
 	privileged string
 }
 
-func reviewWorkflowStep(command string) workflowStepReview {
+// reviewWorkflowStep reads one step's script. pipefail says whether the shell
+// that runs the script starts with the option on.
+func reviewWorkflowStep(command string, pipefail bool) workflowStepReview {
 	file, err := syntax.NewParser().Parse(strings.NewReader(normalizeShellCommandForParse(command)), "")
 	if err != nil {
 		return workflowStepReview{unparsed: true}
 	}
+	// Only a set command that always runs turns pipefail on: the first
+	// command of a top-level statement. One in a subshell, a condition or a
+	// function may not reach the pipeline. Turning it off counts anywhere.
+	always := map[*syntax.CallExpr]bool{}
+	for _, stmt := range file.Stmts {
+		first := stmt.Cmd
+		for {
+			list, ok := first.(*syntax.BinaryCmd)
+			if !ok || list.Op != syntax.AndStmt && list.Op != syntax.OrStmt {
+				break
+			}
+			first = list.X.Cmd
+		}
+		if call, ok := first.(*syntax.CallExpr); ok {
+			always[call] = true
+		}
+	}
 	var review workflowStepReview
 	// The walk visits commands in source order, so pipefail holds what the
 	// set commands before the current one left it at.
-	pipefail, others := false, false
+	others := false
 	syntax.Walk(file, func(node syntax.Node) bool {
 		switch node := node.(type) {
 		case *syntax.BinaryCmd:
@@ -369,28 +394,66 @@ func reviewWorkflowStep(command string) workflowStepReview {
 			if len(words) == 0 {
 				break // Assignments only. A substitution's command is visited next.
 			}
-			if workflowCommandPublishes(words) {
-				review.publishes = true
-			} else {
-				others = true
+			publishes, refused := workflowCommandPublishes(words)
+			review.publishes = review.publishes || publishes
+			others = others || !publishes
+			if review.refused == "" {
+				review.refused = refused
 			}
 			if !words[0].Dynamic && words[0].Text == "set" {
-				if enabled, changed := shellSetPipefail(words); changed {
-					pipefail = enabled
+				if enabled, changed := shellSetPipefail(words); changed && !enabled {
+					pipefail = false
+				} else if changed && always[node] {
+					pipefail = true
 				}
 			}
-			if args := executableShellArgs(words); review.privileged == "" && len(args) > 0 && !args[0].Dynamic {
+			args := executableShellArgs(words)
+			if len(args) > 0 && !args[0].Dynamic && filepath.Base(args[0].Text) == "timeout" {
+				args = timeoutCommand(args[1:])
+			}
+			if len(args) > 0 && !args[0].Dynamic {
 				switch name := filepath.Base(args[0].Text); name {
 				case "sudo", "su", "mount", "modprobe", "sysctl", "docker", "podman":
-					review.privileged = name
+					if review.privileged == "" {
+						review.privileged = name
+					}
+				case "bash", "sh", "dash", "zsh", "ksh":
+					review.nested = review.nested || shellRunsCommandString(args[1:])
 				}
 			}
 		}
 		return true
 	})
-	review.mixed = review.publishes && others
+	if review.refused == "" && review.publishes && others {
+		review.refused = publishWithOtherCommands
+	}
 	return review
 }
+
+// shellRunsCommandString reports whether a shell's arguments hand it a script
+// with -c, alone or in a cluster such as -ec, rather than a script file.
+func shellRunsCommandString(args []shellWord) bool {
+	for i := 0; i < len(args); i++ {
+		option := args[i].Text
+		if args[i].Dynamic || len(option) < 2 || option[0] != '-' && option[0] != '+' || strings.HasPrefix(option, "--") {
+			return false
+		}
+		if option[0] == '-' && strings.Contains(option, "c") {
+			return true
+		}
+		if strings.HasSuffix(option, "o") {
+			i++ // -o takes the option name that follows.
+		}
+	}
+	return false
+}
+
+// Why a step that publishes is refused instead of left out.
+const (
+	publishWithOtherCommands = "runs a publishing command together with other commands and is not translated; write the check by hand from the listed steps and leave the publishing command out"
+	publishByMavenLifecycle  = "runs Maven's deploy phase, which builds and tests before it publishes, and is not translated; write the check by hand from the listed steps with a phase that stops before deploy, such as verify"
+	publishUncertain         = "may publish: a publishing subcommand follows options that setup does not interpret. It is not translated; write the check by hand from the listed steps and leave the command out if it publishes"
+)
 
 // shellSetPipefail reads the options of a literal set command. changed is
 // false when the command leaves pipefail as it was.
@@ -411,48 +474,90 @@ func shellSetPipefail(args []shellWord) (enabled, changed bool) {
 }
 
 // workflowCommandPublishes reads one command's literal words. A publishing
-// subcommand counts wherever it follows its tool, so launchers such as sudo,
-// npx or bundle exec need no model of their own. Local builds such as gem
-// build or publishToMavenLocal do not publish remotely.
-func workflowCommandPublishes(args []shellWord) bool {
+// subcommand counts where it directly follows its tool, so launchers such as
+// sudo, npx or bundle exec need no model of their own. Local builds such as
+// gem build or publishToMavenLocal do not publish remotely.
+//
+// refused is set when leaving the command out would lose something or would
+// be a guess: a task runner given other tasks beside the publishing one,
+// Maven's deploy phase, which runs the tests before it publishes, and a
+// publishing subcommand that follows options, where an option may take the
+// next word as its value. Words after -- belong to the script the command
+// runs and are not read.
+func workflowCommandPublishes(args []shellWord) (publishes bool, refused string) {
 	words := make([]string, len(args))
 	for i, arg := range args {
 		words[i] = arg.Text
 	}
 	if len(words) > 0 && (words[0] == "echo" || words[0] == "printf") {
-		return false // Printed text is not a command.
+		return false, "" // Printed text is not a command.
+	}
+	subcommand := func(tool string, start []string) bool {
+		for _, operation := range workflowOperations {
+			if tool == operation[0] && len(start) >= len(operation)-1 && slices.Equal(start[:len(operation)-1], operation[1:]) {
+				return true
+			}
+		}
+		return len(start) > 0 && packagePublicationCommand(tool, start[0])
 	}
 	for i, word := range words {
 		rest := words[i+1:]
 		tool := filepath.Base(word)
-		for _, operation := range workflowOperations {
-			if tool == operation[0] && len(rest) >= len(operation)-1 && slices.Equal(rest[:len(operation)-1], operation[1:]) {
-				return true
+		switch tool {
+		case "rake", "mvn", "mvnw", "gradle", "gradlew":
+			var publishing, lifecycle, other bool
+			for j, task := range rest {
+				switch {
+				case strings.HasPrefix(task, "-") || strings.Contains(task, "="):
+				case strings.HasPrefix(tool, "mvn") && j > 0 && slices.Contains(mavenValueOptions, rest[j-1]):
+				case workflowTaskPublishes(tool, task):
+					publishing = true
+					lifecycle = lifecycle || strings.HasPrefix(tool, "mvn") && task == "deploy"
+				default:
+					other = true
+				}
 			}
+			switch {
+			case lifecycle:
+				return true, publishByMavenLifecycle
+			case publishing && other:
+				return true, publishWithOtherCommands
+			case publishing:
+				return true, ""
+			}
+			continue
 		}
-		if len(rest) > 0 && packagePublicationCommand(tool, rest[0]) {
-			return true
+		if subcommand(tool, rest) {
+			return true, ""
 		}
-		for _, task := range rest {
-			switch tool {
-			case "rake":
-				task, _, _ = strings.Cut(task, "[")
-				if strings.HasPrefix(task, "release:") || task == "gem:push" {
-					return true
-				}
-			case "mvn", "mvnw":
-				if task == "deploy" || strings.HasPrefix(task, "deploy:") {
-					return true
-				}
-			case "gradle", "gradlew":
-				task = task[strings.LastIndex(task, ":")+1:]
-				if strings.HasPrefix(task, "publish") && !strings.HasSuffix(task, "ToMavenLocal") {
-					return true
-				}
+		if len(rest) == 0 || !strings.HasPrefix(rest[0], "-") {
+			continue
+		}
+		for j, word := range rest {
+			if word == "--" {
+				break
+			}
+			if !strings.HasPrefix(word, "-") && subcommand(tool, rest[j:]) {
+				return false, publishUncertain
 			}
 		}
 	}
-	return false
+	return false, ""
+}
+
+// Maven options whose value is the next word, so that word is not a phase.
+var mavenValueOptions = []string{"-s", "--settings", "-gs", "--global-settings", "-P", "--activate-profiles", "-pl", "--projects", "-f", "--file", "-T", "--threads", "-rf", "--resume-from", "-t", "--toolchains"}
+
+func workflowTaskPublishes(tool, task string) bool {
+	switch tool {
+	case "rake":
+		task, _, _ = strings.Cut(task, "[")
+		return task == "release" || strings.HasPrefix(task, "release:") || task == "gem:push"
+	case "mvn", "mvnw":
+		return task == "deploy" || strings.HasPrefix(task, "deploy:")
+	}
+	task = task[strings.LastIndex(task, ":")+1:]
+	return strings.HasPrefix(task, "publish") && !strings.HasSuffix(task, "ToMavenLocal")
 }
 
 // Duplicating a descriptor or discarding output keeps the run log intact.
@@ -474,48 +579,100 @@ func workflowRedirectsOutputToFile(redirect *syntax.Redirect) bool {
 	return true
 }
 
-// setupImportedCommandReview lists the imported steps that are carried as
-// written but behave differently from what a reader may expect on a Ready CI
-// runner. The items keep the import under review; they do not refuse it.
-func setupImportedCommandReview(candidate repoImportCandidate) []setupUnresolvedItem {
+// setupCheckCommandReview lists what the commands of a check that stands for
+// an upstream job do differently on a Ready CI runner from what a reader may
+// expect. It reads the check, not the workflow, so a proposal and its saved
+// configuration report the same items, and they stand for as long as the
+// check runs those commands. The items keep the check under review; they do
+// not refuse it.
+func setupCheckCommandReview(name, command string, steps []config.StepConfig, docker bool) []setupUnresolvedItem {
 	var items []setupUnresolvedItem
-	path := strings.Join(candidate.Evidence, ", ")
-	for _, step := range candidate.RunSteps {
-		review := reviewWorkflowStep(step.Command)
-		add := func(subject, detail string) {
+	review := func(source, subject, command string) {
+		add := func(what, detail string) {
 			items = append(items, setupUnresolvedItem{
-				Kind: setupUnresolvedImportedCommandReview, Subject: subject, Source: fmt.Sprintf("%s:%d", path, step.Line),
-				Detail: fmt.Sprintf("the run step on line %d of %s is carried as written and %s", step.Line, path, detail),
+				Kind: setupUnresolvedImportedCommandReview, Subject: what, Check: name, Source: source,
+				Detail: subject + " of checks." + name + " " + detail,
 			})
 		}
+		script, pipefail := setupStepScript(command)
+		review := reviewWorkflowStep(script, pipefail)
 		if review.unparsed {
-			add("unparsed", "could not be parsed as Bash, so setup did not inspect it. Review the step before the first run.")
+			add("unparsed", "could not be parsed as Bash, so setup did not inspect it. Review it before the first run.")
 		}
-		// GitHub Actions enables pipefail only for an explicit bash shell. A
-		// custom shell can name the option itself.
-		if review.pipes && step.Shell != "bash" && !slices.Contains(strings.Fields(step.Shell), "pipefail") {
+		if review.pipes {
 			add("pipeline", "pipes one command into another without pipefail, so a failure before the pipe does not fail the step. Add set -o pipefail to the step if that failure must fail the check.")
 		}
 		if review.redirects {
 			add("redirect", "redirects output to a file, so that output is missing from the run log. Keep the file with artifacts.paths or remove the redirect to see failures.")
 		}
+		if review.publishes {
+			add("publish", "runs a command that publishes or deploys. A check verifies; remove that command.")
+		}
+		if review.nested {
+			add("nested-shell", "hands a script to another shell with -c, and setup does not read that script. A pipeline in it has no pipefail unless the script sets it, and a publishing command in it is not recognised. Read it before the first run.")
+		}
 		switch review.privileged {
 		case "":
 		case "docker", "podman":
-			add(review.privileged, "runs "+review.privileged+", but the generated check does not request Docker. Set docker: true and a Docker-capable runner image if the step needs a container runtime.")
+			if !docker {
+				add(review.privileged, "runs "+review.privileged+", but the check does not request Docker. Set docker: true and a Docker-capable runner image if the step needs a container runtime.")
+			}
 		default:
 			add(review.privileged, "runs "+review.privileged+", but Ready CI jobs have no sudo or other privileged commands. Use a runner image that already provides what the step sets up, or a digest-pinned job container (container:), and remove the step.")
 		}
 	}
-	// The literal publish check is deliberately short. Where the job is able
-	// to publish, say so once instead of teaching the check more commands.
-	if len(candidate.PublishAccess) > 0 {
-		items = append(items, setupUnresolvedItem{
-			Kind: setupUnresolvedImportedCommandReview, Subject: "publishing", Source: path,
-			Detail: "Ready CI leaves out only the publish commands it recognises literally, and job " + candidate.Name + " in " + path + " can publish (" + strings.Join(candidate.PublishAccess, ", ") + "). Read the imported command and remove any step that publishes or deploys.",
-		})
+	for index, step := range steps {
+		subject := "step " + strconv.Itoa(index+1)
+		if step.Name != "" {
+			subject += " (" + step.Name + ")"
+		}
+		review(fmt.Sprintf("checks.%s.steps[%d]", name, index), subject, step.Command)
+	}
+	if len(steps) == 0 && strings.TrimSpace(command) != "" {
+		review("checks."+name+".command", "the command", command)
 	}
 	return items
+}
+
+// setupStepScript returns the script of a step and whether its shell starts
+// with pipefail. An imported step is bash with options, -c and the workflow's
+// script as one quoted word. Anything else is its own script: the runner
+// starts a command without pipefail.
+func setupStepScript(command string) (script string, pipefail bool) {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil || len(file.Stmts) != 1 || len(file.Stmts[0].Redirs) != 0 {
+		return command, false
+	}
+	call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok {
+		return command, false
+	}
+	words := shellWordsFromSyntax(call.Args)
+	last := len(words) - 1
+	if last < 2 || words[0].Text != "bash" || words[last-1].Text != "-c" {
+		return command, false
+	}
+	for _, word := range words {
+		if word.Dynamic {
+			return command, false
+		}
+		pipefail = pipefail || word.Text == "pipefail"
+	}
+	return words[last].Text, pipefail && words[last].Text != "pipefail"
+}
+
+// setupPublishAccessReview is the one item a job that can publish carries.
+// The literal publish check is deliberately short. Where the job is able to
+// publish, say so once instead of teaching the check more commands.
+func setupPublishAccessReview(candidate repoImportCandidate) []setupUnresolvedItem {
+	if len(candidate.PublishAccess) == 0 {
+		return nil
+	}
+	path := strings.Join(candidate.Evidence, ", ")
+	return []setupUnresolvedItem{{
+		Kind: setupUnresolvedImportedCommandReview, Subject: "publishing", Source: path,
+		Detail: "Ready CI leaves out only the publish commands it recognises literally, and job " + candidate.Name + " in " + path + " can publish (" + strings.Join(candidate.PublishAccess, ", ") + "). Read the imported command and remove any step that publishes or deploys.",
+	}}
 }
 
 var workflowSecretReference = regexp.MustCompile(`\bsecrets\.([A-Za-z_][A-Za-z0-9_-]*)`)

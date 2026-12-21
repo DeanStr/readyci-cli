@@ -113,8 +113,8 @@ func TestAgentSkillInstalledExamples(t *testing.T) {
 		t.Fatal(err)
 	}
 	examples := strings.Split(string(data), "```yaml\n")[1:]
-	if len(examples) != 5 {
-		t.Fatalf("expected Go, npm, Maven, Git version and Rust examples, got %d", len(examples))
+	if len(examples) != 6 {
+		t.Fatalf("expected Go, npm, Maven, Git version, Rust and system package examples, got %d", len(examples))
 	}
 	runGitForCLITest(t, "add", "package-lock.json")
 	runGitForCLITest(t, "-c", "user.name=Ready CI", "-c", "user.email=readyci@example.invalid", "commit", "-qm", "fixture")
@@ -150,6 +150,11 @@ func TestAgentSkillInstalledExamples(t *testing.T) {
 			!strings.Contains(plan.PrepareCommands[0], "RUSTUP_HOME=$(mktemp -d)") ||
 			!strings.Contains(plan.PrepareCommands[0], `rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src`)) {
 			t.Fatalf("unexpected Rust component plan: %s", output)
+		}
+		if i == 5 && (!plan.Docker || plan.Image != "ubuntu-24.04-ci-docker" || len(plan.RuntimeRequirements) != 0 ||
+			!slices.Contains(plan.NetworkAllowlist, "registry-1.docker.io") || !slices.Contains(plan.NetworkAllowlist, "deb.debian.org") ||
+			!strings.Contains(plan.Command, "docker run --rm") || !strings.Contains(plan.Command, "@sha256:") || !strings.Contains(plan.Command, "apt-get install")) {
+			t.Fatalf("unexpected system package plan: %s", output)
 		}
 		if i == 0 && (plan.Command != "go test ./..." || len(plan.PlannedDependencyChecks) != 0) {
 			t.Fatalf("unexpected Go plan: %s", output)
@@ -194,8 +199,8 @@ func TestAgentSetupGuideExamplesPreview(t *testing.T) {
 	runGitForCLITest(t, "commit", "-qm", "lockfile")
 	runGitForCLITest(t, "tag", "v1.2.3")
 	examples := strings.Split(readyCISetupReference, "```yaml\n")[1:]
-	if len(examples) != 5 {
-		t.Fatalf("expected Go, npm, Maven, Git version and Rust examples, got %d", len(examples))
+	if len(examples) != 6 {
+		t.Fatalf("expected Go, npm, Maven, Git version, Rust and system package examples, got %d", len(examples))
 	}
 	ready := 0
 	for i, example := range examples {
@@ -223,7 +228,7 @@ func TestAgentSetupGuideExamplesPreview(t *testing.T) {
 	}
 	// The pip recipe (Git versions) creates and activates a virtual
 	// environment in prepare. Only the npm example names an item.
-	if ready != 4 {
-		t.Fatalf("%d of 5 examples reach ready, want every example except the npm dependency check", ready)
+	if ready != 5 {
+		t.Fatalf("%d of 6 examples reach ready, want every example except the npm dependency check", ready)
 	}
 }

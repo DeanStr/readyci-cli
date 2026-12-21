@@ -56,8 +56,8 @@ checks:
 - For pip tools, run `python3 -m venv /tmp/readyci-tools` and
   `. /tmp/readyci-tools/bin/activate` in `prepare` before invoking `python`.
 - `prepare` shares a shell with the command. Run scripts that call `exit` in
-  a child shell. Jobs lack sudo. Install verified tools and dependencies
-  under a writable prefix or use a digest-pinned image.
+  a child shell. Jobs lack sudo. Install verified tools under a writable
+  prefix. For system packages, see the last section.
 - Join the commands of a multi-line command with `&&` or start with `set -e`.
   Otherwise a failed `cd` goes unchecked and the preview reports a dynamic
   working directory instead of the runtime requirements.
@@ -236,4 +236,33 @@ checks:
       rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rust-src
       test -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library"
     command: cargo test
+```
+
+## System packages
+
+Jobs lack sudo, and a job container (`container:`) also runs as the job's
+user. When the upstream job installs system packages as root, start a
+container yourself and run the job in it. The same works for a runtime
+version the runner cannot supply. Use `image: ubuntu-24.04-ci-docker` and
+`docker: true`. Pin the image by digest, which
+`docker buildx imagetools inspect IMAGE:TAG` prints. Allow the registry and
+the image's package mirror. The container runs as root, so keep build output
+outside the mounted workspace. Adapt the image, packages and commands.
+
+```yaml
+project_id: owner/repo
+image: ubuntu-24.04-ci-docker
+network:
+  mode: allowlist
+  allowlist: [registry-1.docker.io, auth.docker.io, production.cloudfront.docker.com, deb.debian.org, index.crates.io, static.crates.io]
+checks:
+  test:
+    docker: true
+    command: |
+      set -eu
+      docker run --rm -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR=/tmp/target \
+        rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d sh -euc '
+          apt-get update -qq
+          apt-get install -y -qq libasound2-dev
+          cargo test'
 ```

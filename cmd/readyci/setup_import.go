@@ -362,7 +362,9 @@ func setupImportedCheck(root string, candidate repoImportCandidate) detectedChec
 		RuntimeRequirements: candidate.RuntimeRequirements, RustTargetPaths: setupImportRustTargetPaths(root, candidate),
 		ImportedFrom: &config.CheckImportConfig{Candidate: candidate.ID, RuntimePins: copyStringMap(candidate.RuntimePins)},
 	}, candidate.Runtimes...)
-	check.Unresolved = mergeSetupUnresolved(check.Unresolved, setupUnresolvedForCheck(setupImportedCommandReview(candidate), check.Name))
+	check.Unresolved = mergeSetupUnresolved(check.Unresolved,
+		setupCheckCommandReview(check.Name, check.Command, check.Steps, check.Docker),
+		setupUnresolvedForCheck(setupPublishAccessReview(candidate), check.Name))
 	return check
 }
 

@@ -379,7 +379,14 @@ steps does. Setup recognizes a short list of literal publish commands, such as
 command is one of them is left out of the imported command and named in the
 candidate's `requirements`. A step that runs one together with other commands
 is not translated: the job stays listed, and `--candidate` refuses it and says
-to write the check by hand without the publishing command. Every other step
+to write the check by hand without the publishing command. The same holds for
+one Gradle or Rake command that names a publishing task beside other tasks,
+such as `./gradlew check publish`, and for Maven's `deploy` phase, which runs
+the tests before it publishes. A publish subcommand counts only directly after
+its tool. When options come first, as in `pnpm -r publish` or
+`npm --access public publish`, setup cannot tell an option's value from the
+subcommand, so that step is refused too instead of being left out. Words after
+`--` are arguments of the script and are not read. Every other step
 is imported as written, including publish commands setup does not recognize.
 When the job can publish, the candidate carries an `imported_command_review`
 item that asks you to read the imported command and remove such steps. A job
@@ -388,11 +395,17 @@ workflow's when it sets none) grant write on `contents`, `packages` or
 `id-token`, or when it references a secret other than `GITHUB_TOKEN`. Imported
 checks run without the upstream job's secrets.
 
-A step that pipes before any `set -o pipefail`, redirects output to a file, or
-runs `sudo` or another privileged command is also carried as written with an
-`imported_command_review` item, so its preview is `review_required`. These
-items stay in previews of the saved check until you edit its command or
-steps. A job whose every run step publishes has nothing to import and cannot
+A step that pipes without `pipefail`, redirects output to a file, hands a
+script to another shell with `-c`, or runs `sudo` or another privileged
+command is also carried as written with an `imported_command_review` item, so
+its preview is `review_required`. Setup does not read a script given to
+`bash -c` or `sh -c`. Only a
+`set -o pipefail` that always runs protects a pipeline: one written as its own
+top-level command, not inside a subshell, a condition or a function. Setup
+reads these items from the check's own commands, so a saved check reports
+them for as long as it runs the command, whatever the workflow does later.
+Protecting or removing the command answers the item. The item about a job that
+can publish describes the import and goes away once you edit the check. A job whose every run step publishes has nothing to import and cannot
 be selected. Inspecting candidates writes nothing and works beside an existing
 configuration. Saving a candidate over that configuration requires `--force`.
 
