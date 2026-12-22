@@ -571,7 +571,7 @@ func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, name
 		return nil // The check names no upstream job.
 	}
 	// The check runs its own commands, whatever the workflow says today.
-	commands := setupCheckCommandReview(name, check.Command, check.Steps, check.Docker != nil && *check.Docker)
+	commands := setupCheckCommandReview(name, check.Command, check.Steps, check.Docker != nil && *check.Docker, check.Container != "")
 	if scope != nil {
 		// The configuration is this run's import proposal; its candidate was
 		// just analyzed with the same runtime pins.

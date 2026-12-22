@@ -363,7 +363,7 @@ func setupImportedCheck(root string, candidate repoImportCandidate) detectedChec
 		ImportedFrom: &config.CheckImportConfig{Candidate: candidate.ID, RuntimePins: copyStringMap(candidate.RuntimePins)},
 	}, candidate.Runtimes...)
 	check.Unresolved = mergeSetupUnresolved(check.Unresolved,
-		setupCheckCommandReview(check.Name, check.Command, check.Steps, check.Docker),
+		setupCheckCommandReview(check.Name, check.Command, check.Steps, check.Docker, false),
 		setupUnresolvedForCheck(setupPublishAccessReview(candidate), check.Name))
 	return check
 }

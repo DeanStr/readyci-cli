@@ -585,7 +585,9 @@ func workflowRedirectsOutputToFile(redirect *syntax.Redirect) bool {
 // configuration report the same items, and they stand for as long as the
 // check runs those commands. The items keep the check under review; they do
 // not refuse it.
-func setupCheckCommandReview(name, command string, steps []config.StepConfig, docker bool) []setupUnresolvedItem {
+// container says the check's commands run inside a job container, where the
+// runner's sudo does not reach.
+func setupCheckCommandReview(name, command string, steps []config.StepConfig, docker, container bool) []setupUnresolvedItem {
 	var items []setupUnresolvedItem
 	review := func(source, subject, command string) {
 		add := func(what, detail string) {
@@ -617,8 +619,19 @@ func setupCheckCommandReview(name, command string, steps []config.StepConfig, do
 			if !docker {
 				add(review.privileged, "runs "+review.privileged+", but the check does not request Docker. Set docker: true and a Docker-capable runner image if the step needs a container runtime.")
 			}
+		case "sudo":
+			// A check that runs Docker may use sudo on the runner (platform ADR 0016).
+			if container {
+				add("sudo", "runs sudo, but the commands of a check with container: run inside that image as the job's user, where the runner's sudo does not reach. Use an image that already provides what the step sets up and remove the step, or remove container: and install on the runner.")
+			} else if !docker {
+				add("sudo", "runs sudo, which only a check with docker: true has. Set docker: true and a Docker-capable runner image, or use a runner image that already provides what the step sets up and remove the step.")
+			}
 		default:
-			add(review.privileged, "runs "+review.privileged+", but Ready CI jobs have no sudo or other privileged commands. Use a runner image that already provides what the step sets up, or a digest-pinned job container (container:), and remove the step.")
+			if container {
+				add(review.privileged, "runs "+review.privileged+", which needs root, but the commands of a check with container: run inside that image as the job's user. Use an image that already provides what the step sets up and remove the step, or remove container: and run it with sudo on the runner.")
+			} else {
+				add(review.privileged, "runs "+review.privileged+", which needs root. Only a check with docker: true has sudo: run it with sudo there, or use a runner image that already provides what the step sets up and remove the step.")
+			}
 		}
 	}
 	for index, step := range steps {

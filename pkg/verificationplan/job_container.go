@@ -328,15 +328,23 @@ const jobContainerMountCheck = `__readyci_job_check_mounts() (
   local -a sources=("$__readyci_job_workspace" "$HOME" /tmp "$__readyci_job_state/vartmp" "$__readyci_job_state/input" "$__readyci_job_state/state")
   local -a seen=()
   if [ -n "$__readyci_job_cache_mount" ]; then targets+=(/cache/paths); sources+=(/cache/paths); fi
-  pid=$(docker container inspect --format '{{.State.Pid}}' "$1") && [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  pid=$(docker container inspect --format '{{.State.Pid}}' "$1") && [[ $pid =~ ^[1-9][0-9]*$ ]] || { echo 'readyci job container: the container is not running' >&2; return 1; }
+  # docker run returns once the container is started, and on a busy runner its
+  # first process can still be the container runtime's own, whose root this
+  # user may not look into. Wait for the image's process before comparing.
+  for i in {1..100}; do
+    if [[ -d /proc/$pid/root/ ]] || ! [[ -d /proc/$pid ]]; then break; fi
+    sleep 0.1
+  done
+  [[ -d /proc/$pid/root/ ]] || { echo "readyci job container: could not look into the container's mounts" >&2; return 1; }
   # The guest owns the local daemon. Read the kernel's resolved mount points
   # and confirm that the container sees the same bind roots as the runner.
   while read -r id parent device root point flags rest; do
     printf -v point '%b' "$point"
     for i in "${!targets[@]}"; do
       if [[ $point == "${targets[i]}" ]]; then
-        [[ "${sources[i]}" -ef "/proc/$pid/root$point" ]] || return 1
-        if [[ $point == /run/readyci-input && ,$flags, != *,ro,* ]]; then return 1; fi
+        [[ "${sources[i]}" -ef "/proc/$pid/root$point" ]] || { printf 'readyci job container: the mount at %q is not the runner directory it should be\n' "$point" >&2; return 1; }
+        if [[ $point == /run/readyci-input && ,$flags, != *,ro,* ]]; then echo 'readyci job container: the sealed commands are mounted writable' >&2; return 1; fi
         seen[i]=1
         continue 2
       fi
@@ -347,8 +355,8 @@ const jobContainerMountCheck = `__readyci_job_check_mounts() (
         return 1
       fi
     done
-  done <"/proc/$pid/mountinfo" || return 1
-  [[ ${#seen[@]} == ${#targets[@]} ]]
+  done <"/proc/$pid/mountinfo" || { echo "readyci job container: could not read the container's mounts" >&2; return 1; }
+  [[ ${#seen[@]} == ${#targets[@]} ]] || { echo 'readyci job container: a runner mount is missing from the container' >&2; return 1; }
 )
 `
 

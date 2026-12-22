@@ -56,8 +56,8 @@ checks:
 - For pip tools, run `python3 -m venv /tmp/readyci-tools` and
   `. /tmp/readyci-tools/bin/activate` in `prepare` before invoking `python`.
 - `prepare` shares a shell with the command. Run scripts that call `exit` in
-  a child shell. Jobs lack sudo. Install verified tools under a writable
-  prefix. For system packages, see the last section.
+  a child shell. Only a check with `docker: true` has sudo. Install verified
+  tools under a writable prefix. For system packages, see the last section.
 - Join the commands of a multi-line command with `&&` or start with `set -e`.
   Otherwise a failed `cd` goes unchecked and the preview reports a dynamic
   working directory instead of the runtime requirements.
@@ -245,14 +245,38 @@ checks:
 
 ## System packages
 
-Jobs lack sudo, and a job container (`container:`) also runs as the job's
-user. When the upstream job installs system packages as root, start a
-container yourself and run the job in it. The same works for a runtime
-version the runner cannot supply. Use `image: ubuntu-24.04-ci-docker` and
-`docker: true`. Pin the image by digest, which
-`docker buildx imagetools inspect IMAGE:TAG` prints. Allow the registry and
-the image's package mirror. The container runs as root, so keep build output
-outside the mounted workspace. Adapt the image, packages and commands.
+A check with `docker: true` on `image: ubuntu-24.04-ci-docker` has `sudo`
+without a password. Keep the upstream job's `sudo apt-get` lines as written
+and allow `archive.ubuntu.com` and `security.ubuntu.com`. This also supplies
+what Ubuntu 24.04 packages, such as an older JDK or a database server. A
+check without Docker has no sudo, and a job container (`container:`) runs as
+the job's user.
+
+```yaml
+project_id: owner/repo
+image: ubuntu-24.04-ci-docker
+network:
+  mode: allowlist
+  allowlist: [archive.ubuntu.com, security.ubuntu.com, registry.npmjs.org]
+checks:
+  test:
+    docker: true
+    runtime_requirements:
+      node: "24"
+    command: |
+      set -eu
+      sudo apt-get update -qq
+      sudo apt-get install -y -qq xvfb libcairo2-dev
+      npm ci
+      xvfb-run npm test
+```
+
+When the job needs another distribution, or a runtime that neither the runner
+nor Ubuntu 24.04 supplies, start a container yourself and run the job in it.
+Pin the image by digest, which `docker buildx imagetools inspect IMAGE:TAG`
+prints. Allow the registry and the image's package mirror. The container runs
+as root, so keep build output outside the mounted workspace. Adapt the image,
+packages and commands.
 
 ```yaml
 project_id: owner/repo

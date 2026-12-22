@@ -1154,6 +1154,34 @@ func TestJobContainerCommandRunsInARealContainer(t *testing.T) {
 	}
 }
 
+// docker run returns once a container is started. On a busy runner its first
+// process can still be the container runtime's own, and the job's user cannot
+// look into that process's root. The mount check used to fail there without a
+// word, about once in 60 starts on a production runner (run_77228622e934da9a).
+// A container with almost no CPU makes the delay common.
+func TestJobContainerMountCheckWaitsForASlowContainerToStart(t *testing.T) {
+	image := localJobContainerImage(t)
+	root := t.TempDir()
+	for _, name := range []string{"workspace", "home", "input", "state", "vartmp"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	workspace, home := filepath.Join(root, "workspace"), filepath.Join(root, "home")
+	code := jobContainerMountCheck + "\nHOME=$2/home\n__readyci_job_workspace=$2/workspace\n__readyci_job_state=$2\n__readyci_job_check_mounts \"$1\""
+	for attempt := 1; attempt <= 10; attempt++ {
+		id := strings.TrimSpace(mustOutput(t, "docker", "run", "--detach", "--cpus", "0.01", "--pull=never", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+			"--volume", workspace+":"+workspace, "--volume", home+":"+home, "--volume", "/tmp:/tmp",
+			"--volume", root+"/vartmp:/var/tmp", "--volume", root+"/input:/run/readyci-input:ro", "--volume", root+"/state:/run/readyci-control",
+			"--entrypoint", "/bin/sh", image, "-c", "sleep 60"))
+		output, err := exec.Command("/bin/bash", "-c", code, "test", id, root).CombinedOutput()
+		_ = exec.Command("docker", "rm", "-fv", id).Run()
+		if err != nil {
+			t.Fatalf("start %d: the mount check rejected a container that was still starting: %v %s", attempt, err, output)
+		}
+	}
+}
+
 func TestJobContainerRejectsAnonymousVolumesUnderRunnerMounts(t *testing.T) {
 	image := localJobContainerImage(t)
 	root := t.TempDir()

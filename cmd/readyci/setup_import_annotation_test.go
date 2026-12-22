@@ -167,7 +167,7 @@ func TestImportCarriesShellStepsAsWrittenWithAReviewItem(t *testing.T) {
 	for _, tc := range []struct{ name, steps, step, carried, subject, detail string }{
 		{"pipeline", "      - run: go test ./... 2>&1 | tee test.log\n", "0", "bash -e -c 'go test ./... 2>&1 | tee test.log'", "pipeline", "pipefail"},
 		{"redirect", "      - run: go test ./... > test.log\n", "0", "bash -e -c 'go test ./... > test.log'", "redirect", "missing from the run log"},
-		{"sudo", "      - run: sudo apt-get install -y libfoo\n      - run: go test ./...\n", "0", "bash -e -c 'sudo apt-get install -y libfoo'", "sudo", "Ready CI jobs have no sudo"},
+		{"sudo", "      - run: sudo apt-get install -y libfoo\n      - run: go test ./...\n", "0", "bash -e -c 'sudo apt-get install -y libfoo'", "sudo", "only a check with docker: true has"},
 		{"docker", "      - run: go test ./...\n      - run: docker compose up -d\n", "1", "bash -e -c 'docker compose up -d'", "docker", "docker: true"},
 		// A script handed to another shell is not read, so its pipeline and
 		// any publish command in it go unseen. The step says so once.
@@ -586,5 +586,28 @@ func TestImportBackstopKeepsThePreviewUnderReview(t *testing.T) {
 	if environment.Status != "review_required" || len(environment.Unresolved) != 1 || environment.Unresolved[0].Subject != "publishing" ||
 		!strings.Contains(report.ProposedConfig, "uv publish") || !strings.Contains(report.ProposedConfig, "Import review: Ready CI leaves out only the publish commands it recognises literally") {
 		t.Fatalf("environment = %+v\n%s", environment, report.ProposedConfig)
+	}
+}
+
+// A check that runs Docker has sudo on the runner, so a sudo step there needs
+// no review. One in a job container does, and so does a command that needs
+// root without sudo.
+func TestSudoStepNeedsReviewOnlyWithoutDocker(t *testing.T) {
+	steps := []config.StepConfig{{Command: "sudo apt-get install -y libfoo"}}
+	if items := setupCheckCommandReview("test", "", steps, true, false); len(items) != 0 {
+		t.Fatalf("a sudo step in a Docker check has review items: %+v", items)
+	}
+	items := setupCheckCommandReview("test", "", steps, false, false)
+	if len(items) != 1 || items[0].Subject != "sudo" || !strings.Contains(items[0].Detail, "docker: true") {
+		t.Fatalf("a sudo step without Docker has review items %+v", items)
+	}
+	// A job container needs Docker, but its commands run inside the image.
+	items = setupCheckCommandReview("test", "", steps, true, true)
+	if len(items) != 1 || items[0].Subject != "sudo" || !strings.Contains(items[0].Detail, "runner's sudo does not reach") {
+		t.Fatalf("a sudo step in a job container has review items %+v", items)
+	}
+	items = setupCheckCommandReview("test", "", []config.StepConfig{{Command: "mount -t tmpfs none /mnt"}}, true, false)
+	if len(items) != 1 || items[0].Subject != "mount" || !strings.Contains(items[0].Detail, "needs root") {
+		t.Fatalf("a mount step has review items %+v", items)
 	}
 }
