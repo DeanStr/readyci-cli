@@ -73,8 +73,7 @@ func (inspection *setupRuntimeInspection) declared(root string, commands []strin
 			}
 			items = append(items, setupUnresolvedItem{
 				Kind: setupUnresolvedRuntimeDeclarationNotApplied, Subject: name, Source: declaration.Source, Declared: declared,
-				conflictsWith: result[name],
-				Detail:        declaration.Source + " " + setupNoteValue(declared) + " is not emitted as a " + name + " runtime requirement (it conflicts with the selected " + name + " requirement " + strconv.Quote(result[name]) + "). Review runtime_requirements." + name + " before running.",
+				Detail: declaration.Source + " " + setupNoteValue(declared) + " is not emitted as a " + name + " runtime requirement (it conflicts with the selected " + name + " requirement " + strconv.Quote(result[name]) + "). Review runtime_requirements." + name + " before running.",
 			})
 			continue
 		}

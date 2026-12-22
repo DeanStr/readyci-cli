@@ -9,31 +9,6 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/config"
 )
 
-func buildRepoImportReport(source string, repo repoMapReport) repoImportReport {
-	report := repoImportReport{Source: source, Mode: "preview", Candidates: []repoImportCandidate{}}
-	for _, candidate := range inferRepoImportCandidates(repo) {
-		if candidate.Source == source {
-			report.Candidates = append(report.Candidates, candidate)
-		}
-	}
-	for _, ref := range repo.CheckReferences {
-		if source == "make" && ref.Source == "make" {
-			report.References = append(report.References, ref)
-		}
-		if source == "github-actions" && strings.HasPrefix(ref.Source, "github-actions") {
-			report.References = append(report.References, ref)
-		}
-	}
-	for _, undefined := range repo.UndefinedChecks {
-		for _, ref := range undefined.References {
-			if source == "make" && ref.Source == "make" || source == "github-actions" && strings.HasPrefix(ref.Source, "github-actions") {
-				report.Warnings = append(report.Warnings, "undefined check "+undefined.Check+" referenced from "+formatRefLocation(ref))
-			}
-		}
-	}
-	return report
-}
-
 func printRepoMapReport(report repoMapReport) {
 	fmt.Println("repo_map: readyci")
 	fmt.Printf("status: %s\n", report.Status)
@@ -87,33 +62,6 @@ func printRepoMapReport(report repoMapReport) {
 		for _, check := range report.Unreferenced {
 			fmt.Printf("  %s\n", check)
 		}
-	}
-}
-
-func printRepoImportReport(report repoImportReport) {
-	fmt.Printf("import: %s\n", report.Source)
-	fmt.Println("mode: preview")
-	fmt.Println("note: advisory only; no config was written")
-	if len(report.Candidates) == 0 {
-		fmt.Println("candidates: none")
-	} else {
-		fmt.Println("candidates:")
-		for _, candidate := range report.Candidates {
-			fmt.Printf("  %s", candidate.Name)
-			if candidate.Check != "" {
-				fmt.Printf(": check=%s", candidate.Check)
-			}
-			if candidate.Command != "" {
-				fmt.Printf(": command=%s", candidate.Command)
-			}
-			fmt.Printf(" confidence=%.2f\n", candidate.Confidence)
-			if candidate.Reason != "" {
-				fmt.Printf("    reason: %s\n", candidate.Reason)
-			}
-		}
-	}
-	for _, warning := range report.Warnings {
-		fmt.Printf("warning: %s\n", warning)
 	}
 }
 

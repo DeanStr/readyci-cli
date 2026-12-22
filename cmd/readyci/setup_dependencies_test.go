@@ -143,63 +143,38 @@ func TestSetupRuntimeInferenceIgnoresScriptArguments(t *testing.T) {
 }
 
 func TestSetupMissingPythonPreparationDoesNotBlockConfiguration(t *testing.T) {
-	for _, candidate := range []string{"", "make:Makefile:test"} {
-		t.Run(defaultString(candidate, "automatic"), func(t *testing.T) {
-			repo := chdirCLITestRepo(t, "unsupported-setup")
-			t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
-			t.Setenv("READYCI_API_TOKEN", "")
-			writeFileForRepoMapTest(t, filepath.Join(repo, "Makefile"), "init:\n\t./custom-bootstrap\ntest:\n\tpython -m pytest tests\n")
-			writeFileForRepoMapTest(t, filepath.Join(repo, "requirements-dev.txt"), "pytest\n")
-			args := []string{"--write-config", "--api-url", "http://127.0.0.1:1"}
-			if candidate != "" {
-				args = append(args, "--candidate", candidate)
-			}
-			if _, err := captureStdoutForCLITest(t, func() error { return setupCommand(args) }); err != nil {
-				t.Fatalf("setup refused a Make test target without inferred preparation: %v", err)
-			}
-			saved, err := os.ReadFile(filepath.Join(repo, ".readyci.yml"))
-			if err != nil || !strings.Contains(string(saved), `make -f Makefile -- test`) {
-				t.Fatalf("configuration was not written: %v\n%s", err, saved)
-			}
-		})
+	repo := chdirCLITestRepo(t, "unsupported-setup")
+	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
+	t.Setenv("READYCI_API_TOKEN", "")
+	writeFileForRepoMapTest(t, filepath.Join(repo, "Makefile"), "init:\n\t./custom-bootstrap\ntest:\n\tpython -m pytest tests\n")
+	writeFileForRepoMapTest(t, filepath.Join(repo, "requirements-dev.txt"), "pytest\n")
+	if _, err := captureStdoutForCLITest(t, func() error {
+		return setupCommand([]string{"--write-config", "--api-url", "http://127.0.0.1:1"})
+	}); err != nil {
+		t.Fatalf("setup refused a Make test target without inferred preparation: %v", err)
+	}
+	saved, err := os.ReadFile(filepath.Join(repo, ".readyci.yml"))
+	if err != nil || !strings.Contains(string(saved), `make -f Makefile -- test`) {
+		t.Fatalf("configuration was not written: %v\n%s", err, saved)
 	}
 }
 
-func TestSetupImportedMakeJobUsesWorkflowRuntimeOnly(t *testing.T) {
-	for _, command := range []string{"make -j2 test", "make -j 2 test", "make --jobs=2 test", "make --jobs 2 test", "make -j test"} {
-		t.Run(command, func(t *testing.T) {
-			repo := t.TempDir()
-			writeFileForRepoMapTest(t, filepath.Join(repo, "Makefile"), "init:\n\tpython -m pip install -r requirements-dev.txt\ntest:\n\tpython -m pytest tests\n")
-			writeFileForRepoMapTest(t, filepath.Join(repo, "requirements-dev.txt"), "pytest\n")
-			writeFileForRepoMapTest(t, filepath.Join(repo, "pyproject.toml"), "[project]\nrequires-python = '>=3.10'\n")
-			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n      - run: "+command+"\n")
-			template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
-			if err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := config.ParseProjectConfig([]byte(template), "generated")
-			if err != nil {
-				t.Fatal(err)
-			}
-			check := cfg.Checks["tests"]
-			if len(check.Steps) != 1 || check.Steps[0].Command != "bash -e -c "+shellQuoteArg(command) || len(check.Prepare) != 1 || check.RuntimeRequirements["python"] != "3.12,>=3.10" || !strings.Contains(template, "Preparation review: Python tests") {
-				t.Fatalf("Make invocation changed the workflow runtime or preparation: %+v\n%s", check, template)
-			}
-		})
-	}
-}
-
-func TestSetupPythonJobReviewKeepsUpstreamRowsSeparate(t *testing.T) {
+func TestSetupPythonJobReviewKeepsUpstreamJobsSeparate(t *testing.T) {
 	root := chdirCLITestRepo(t, "python-jobs")
 	writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/test.yml"), `on: [push]
 jobs:
   tests:
     runs-on: ubuntu-latest
+    steps:
+      - run: python -m pip install pytest==7.*
+      - run: pytest
+  matrix:
+    runs-on: ubuntu-latest
     strategy:
       matrix:
         version: ["7.*", "8.*"]
     steps:
-      - run: python -m pip install pytest==${{ matrix.version }}
+      - run: python -m pip install pytest==${{ matrix.version }} other-plugin
       - run: pytest
   plugin:
     runs-on: ubuntu-latest
@@ -219,6 +194,8 @@ jobs:
 		{"'pytest==7.*' extra-plugin", true},
 		{"'pytest==9.*' extra-plugin", false},
 		{"'pytest==8.*'", false},
+		// A requirement that follows a matrix value is not read.
+		{"'pytest==7.*' other-plugin", false},
 		{"'pytest==7.*' unknown-package", false},
 		{"'pytest==7.*' -r extra-plugin", false},
 		{"'pytest==7.*' \"$PLUGIN\"", false},

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,23 +12,9 @@ import (
 
 func TestSetupNetworkOverrideMatchesPrintPreviewSaveAndPlan(t *testing.T) {
 	options, runs := newGuidedSetupReviewFixture(t)
-	writeFileForRepoMapTest(t, filepath.Join(".github", "workflows", "tests.yml"), `jobs:
-  unit:
-    runs-on: ubuntu-latest
-    steps:
-      - run: go test ./...
-  integration:
-    runs-on: ubuntu-latest
-    services:
-      db:
-        image: postgres:16
-    steps:
-      - run: go test -tags=integration ./...
-`)
-	options.ImportCandidate = "github-actions:.github/workflows/tests.yml:unit"
 	options.NetworkAllowlist = []string{"example.com", "proxy.golang.org"}
 	printed, err := captureStdoutForCLITest(t, func() error {
-		return setupCommand([]string{"--print", "--project", options.ProjectID, "--candidate", options.ImportCandidate, "--network-allowlist", "EXAMPLE.com,proxy.golang.org,example.com"})
+		return setupCommand([]string{"--print", "--project", options.ProjectID, "--network-allowlist", "EXAMPLE.com,proxy.golang.org,example.com"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -38,8 +23,8 @@ func TestSetupNetworkOverrideMatchesPrintPreviewSaveAndPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.ProposedConfig != printed || !strings.Contains(printed, "# Not imported: \"github-actions:.github/workflows/tests.yml:integration\"") {
-		t.Fatal("preview/print differ or omitted upstream scope disappeared")
+	if report.ProposedConfig != printed {
+		t.Fatal("preview and print differ")
 	}
 	if report.Environment == nil || !reflect.DeepEqual(report.Environment.NetworkAllowlist, options.NetworkAllowlist) || report.Environment.NetworkReview.PolicySource != "explicit_setup_override" || report.Environment.NetworkReview.TestEndpointStatus != "not_verified" {
 		t.Fatalf("network provenance was lost or overstated: %+v", report.Environment)
@@ -62,7 +47,7 @@ func TestSetupNetworkOverrideMatchesPrintPreviewSaveAndPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan, err := resolveCheckRunPlan("unit", cfg, checkResolveOptions{ProjectID: options.ProjectID, RetryCount: -1})
+	plan, err := resolveCheckRunPlan(report.Check, cfg, checkResolveOptions{ProjectID: options.ProjectID, RetryCount: -1})
 	if err != nil || plan.Options.NetworkMode != "allowlist" || !reflect.DeepEqual(plan.Options.NetworkAllowlist, options.NetworkAllowlist) {
 		t.Fatalf("execution policy differs from reviewed override: %v %+v", err, plan.Options)
 	}
@@ -120,25 +105,6 @@ func TestGuidedSetupNetworkOverrideSavesReviewedBytes(t *testing.T) {
 	cfg, _, err := config.LoadProjectConfig(".")
 	if err != nil || !reflect.DeepEqual(cfg.Network.Allowlist, options.NetworkAllowlist) {
 		t.Fatalf("guided policy lost: %+v %v", cfg.Network, err)
-	}
-}
-
-func TestGuidedSetupNetworkOverrideRetainsUnresolvedCandidateSelection(t *testing.T) {
-	options, runs := newGuidedSetupReviewFixture(t)
-	options.NetworkAllowlist = []string{"example.com"}
-	writeFileForRepoMapTest(t, filepath.Join(".github", "workflows", "tests.yml"), "jobs:\n  integration:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test -tags=integration ./...\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n")
-	options.ImportCandidate = "github-actions:.github/workflows/tests.yml:unit"
-	report, err := buildSetupReport(options)
-	if err != nil || report.ImportScope == nil || !strings.Contains(report.ProposedConfig, `# Not imported: "github-actions:.github/workflows/tests.yml:integration"`) {
-		t.Fatalf("network override discarded omitted scope: %+v %v", report, err)
-	}
-	var output bytes.Buffer
-	if err := guidedSetup(options, strings.NewReader("y\nn\n"), &output, false); err != nil {
-		t.Fatal(err)
-	}
-	cfg, _, err := config.LoadProjectConfig(".")
-	if err != nil || len(cfg.Checks) != 1 || len(cfg.Checks["unit"].Steps) != 1 || !reflect.DeepEqual(cfg.Network.Allowlist, options.NetworkAllowlist) || runs.Load() != 0 {
-		t.Fatalf("guided selected scope or reviewed network changed: %+v %v", cfg, err)
 	}
 }
 

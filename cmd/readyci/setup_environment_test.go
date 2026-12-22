@@ -800,7 +800,7 @@ func TestSetupLatePythonInstall(t *testing.T) {
 			plan.Options.Command = ""
 			plan.Options.Steps = []preflightapi.RunStepSpec{{Command: "pytest"}, {Command: "pip install coverage", Always: true}}
 		}
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(items) != 1 || items[0].Kind != "dependency_preparation_unknown" {
 			t.Errorf("%s: %+v", phase, items)
 		}
@@ -867,19 +867,6 @@ func TestSetupPackageSelectionAcrossPhases(t *testing.T) {
 	}
 }
 
-func TestSetupImportedJobNamedDependencies(t *testing.T) {
-	options, _ := newGuidedSetupReviewFixture(t)
-	writeFileForRepoMapTest(t, ".github/workflows/test.yml", "jobs:\n  dependencies:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n")
-	options.ImportCandidate = "github-actions:.github/workflows/test.yml:dependencies"
-	report, err := buildSetupReport(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Check == "" || config.IsDependencyCheck(report.config, report.Check) || report.SelectionStatus != "selected" || report.config.Checks[report.Check].ImportedFrom.Candidate != options.ImportCandidate {
-		t.Fatalf("import: %q %s", report.Check, report.SelectionReason)
-	}
-}
-
 func TestSetupReviewsExcludedPnpmWorkspace(t *testing.T) {
 	options, _ := newGuidedSetupReviewFixture(t)
 	writeFileForRepoMapTest(t, "web/package.json", "{}")
@@ -913,7 +900,7 @@ func TestSetupExportedPackageSettingsFollowShellBoundaries(t *testing.T) {
 		var plan checkRunPlan
 		plan.Name = "test"
 		plan.Options.Command, plan.Options.PostCommands, plan.Options.AlwaysCommands, plan.Options.Steps = tc.command, tc.post, tc.always, tc.steps
-		_, _, items := setupPlanReview(t.TempDir(), config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(t.TempDir(), config.ProjectConfig{}, plan, false)
 		if (len(items) > 0) != tc.want {
 			t.Errorf("%s: %+v", tc.name, items)
 		}
@@ -961,7 +948,7 @@ func TestSetupShellDirectoryContinuation(t *testing.T) {
 	prepared.Name = "test"
 	prepared.Options.Command = "pnpm test"
 	prepared.Options.PrepareCommands = []string{"test -d web && cd web"}
-	_, _, items := setupPlanReview(root, config.ProjectConfig{}, prepared, nil, false)
+	_, _, items := setupPlanReview(root, config.ProjectConfig{}, prepared, false)
 	if len(items) != 1 || items[0].Declared != "12.3.4" {
 		t.Errorf("successful prepare: %v", items)
 	}
@@ -969,7 +956,7 @@ func TestSetupShellDirectoryContinuation(t *testing.T) {
 	plan.Name = "test"
 	plan.Options.Command = "pnpm test"
 	plan.Options.PrepareCommands = []string{"cd web && pnpm run dev &"}
-	_, declarations, _ := setupPlanReview(root, config.ProjectConfig{}, plan, nil, false)
+	_, declarations, _ := setupPlanReview(root, config.ProjectConfig{}, plan, false)
 	seen := map[string]bool{}
 	for _, d := range declarations {
 		seen[d.Value] = true
@@ -1058,7 +1045,7 @@ func TestSetupSuccessfulPrepareReturn(t *testing.T) {
 		plan.Name = "test"
 		plan.Options.Command = "pnpm test"
 		plan.Options.PrepareCommands = prepare
-		_, _, items := setupPlanReview(root, config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(root, config.ProjectConfig{}, plan, false)
 		if len(items) == 0 {
 			t.Errorf("%v: missing review", prepare)
 		}
@@ -1079,7 +1066,7 @@ func TestSetupPinnedSubmodulePackageConfig(t *testing.T) {
 	plan.Options.Command = "cd child && pnpm test"
 	for _, mode := range []string{"working", "staged"} {
 		plan.Options.ChangeMode = mode
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		for _, item := range items {
 			if item.Kind == setupUnresolvedPackageConfigExcluded || strings.Contains(item.Detail, "could not compare") {
 				t.Errorf("%s: %v", mode, item)
@@ -1129,7 +1116,7 @@ func TestSetupPrepareDirectoryStack(t *testing.T) {
 	plan.Options.Command = "pnpm test"
 	for _, prepare := range []string{"cd web; pushd ..", "pushd .; cd web; popd"} {
 		plan.Options.PrepareCommands = []string{prepare}
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(items) == 0 || !strings.Contains(items[0].Detail, "directory") {
 			t.Errorf("%s: %v", prepare, items)
 		}
@@ -1143,7 +1130,7 @@ func TestSetupFailedDirectoryChangeInChain(t *testing.T) {
 	plan.Name = "test"
 	plan.Options.Command = "cd web && pnpm test"
 	plan.Options.PrepareCommands = []string{"cd optional && echo ok; :"}
-	_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(items) == 0 {
 		t.Errorf("failed cd hid package scope")
 	}
@@ -1184,7 +1171,7 @@ func TestSetupFailedDirectoryChangeInCondition(t *testing.T) {
 	plan.Options.Command = "cd web && pnpm test"
 	for _, prepare := range []string{"if cd optional; then echo ready; fi", "if ! cd optional; then echo missing; fi", "while cd optional; do break; done", "cd optional; echo ok", "! cd optional", "! cd optional && echo missing", "time { cd optional; echo ready; }"} {
 		plan.Options.PrepareCommands = []string{prepare}
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(items) == 0 {
 			t.Errorf("%s: failed cd hid package scope", prepare)
 		}
@@ -1283,7 +1270,7 @@ func TestSetupWrappedDirectoryChange(t *testing.T) {
 	plan.Options.Command = "npm test"
 	for _, prepare := range []string{"command cd web", "builtin cd web", "command -- builtin cd web", "command -v cd"} {
 		plan.Options.PrepareCommands = []string{prepare}
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if (len(items) == 1 && items[0].Subject == "node") != (prepare != "command -v cd") {
 			t.Errorf("%s: %v", prepare, items)
 		}
@@ -1329,12 +1316,12 @@ func TestSetupPhysicalPathWithParent(t *testing.T) {
 	plan.Name = "test"
 	plan.Options.Command = "pnpm test"
 	plan.Options.PrepareCommands = []string{"cd -P other/alias/.."}
-	_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(items) == 0 {
 		t.Error("physical parent resolved lexically")
 	}
 	plan.Options.PrepareCommands = []string{"cd -P other/alias", "cd .."}
-	_, _, items = setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, _, items = setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(items) == 0 {
 		t.Error("lost physical directory across entries")
 	}
@@ -1349,7 +1336,7 @@ func TestSetupUnknownDirectoryDoesNotSelectRoot(t *testing.T) {
 	plan.Name = "test"
 	plan.Options.Command = "cd a || cd b"
 	plan.Options.PostCommands = []string{"pnpm test"}
-	_, declarations, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, declarations, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(declarations) != 0 || len(items) == 0 {
 		t.Errorf("unknown post scope: %v %v", declarations, items)
 	}
@@ -1368,7 +1355,7 @@ func TestSetupCDPath(t *testing.T) {
 			plan.Options.Env = map[string]string{"CDPATH": "packages"}
 		}
 		plan.Options.PrepareCommands = prepare
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(items) == 0 {
 			t.Errorf("unreviewed CDPATH: %v", prepare)
 		}
@@ -1384,7 +1371,7 @@ func TestSetupPreparedCDPath(t *testing.T) {
 	plan.Options.Command = "cd app && bundle exec rake test"
 	for _, prepare := range []string{"unset CDPATH", "export CDPATH=''"} {
 		plan.Options.PrepareCommands = []string{prepare}
-		_, declarations, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, declarations, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(declarations) != 1 || declarations[0].Source != "app/.ruby-version" {
 			t.Errorf("%s: %v %v", prepare, declarations, items)
 		}
@@ -1476,7 +1463,7 @@ func TestSetupNestedCDPath(t *testing.T) {
 	plan.Options.PrepareCommands = []string{"export CDPATH=packages"}
 	for _, command := range []string{"bash -c 'cd web && pnpm test'", "sh -eu -c 'cd web && pnpm test'"} {
 		plan.Options.Command = command
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(items) == 0 {
 			t.Errorf("%s: missed nested CDPATH", command)
 		}
@@ -1498,7 +1485,7 @@ func TestSetupUncertainPackageDirectory(t *testing.T) {
 		plan.Name = "test"
 		plan.Options.Command = tc.command
 		plan.Options.PrepareCommands = []string{tc.prepare}
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(items) == 0 {
 			t.Errorf("%v: directory was assumed", tc)
 		}
@@ -1567,7 +1554,7 @@ func TestSetupShellOptionsAcrossPhases(t *testing.T) {
 	plan.Options.Command = "pnpm test"
 	for _, flag := range []string{"-P", "-o physical"} {
 		plan.Options.PrepareCommands = []string{"set " + flag + "; cd link/../web"}
-		_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(items) == 0 || len(decl) != 0 {
 			t.Errorf("%s: wrong physical path %v %v", flag, decl, items)
 		}
@@ -1580,13 +1567,13 @@ func TestSetupShellOptionsAcrossPhases(t *testing.T) {
 	}
 	plan.Options.PrepareCommands = []string{"set -e"}
 	plan.Options.Command = "cd web; pnpm test"
-	_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(decl) != 1 || decl[0].Value != "pnpm@12.3.4" {
 		t.Errorf("errexit: %v %v", decl, items)
 	}
 	plan.Options.Command = ""
 	plan.Options.Steps = []preflightapi.RunStepSpec{{Name: "step", Command: "cd web; pnpm test"}}
-	_, decl, items = setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, decl, items = setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(decl) != 0 || len(items) == 0 {
 		t.Errorf("step inherited errexit: %v %v", decl, items)
 	}
@@ -1626,12 +1613,12 @@ func TestSetupContainerShellOptions(t *testing.T) {
 	plan.Options.Container = "example@sha256:" + strings.Repeat("a", 64)
 	plan.Options.PrepareCommands = []string{"set -e; cd web"}
 	plan.Options.Command = "cd ../missing; pnpm test"
-	_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(items) == 0 || len(decl) != 0 {
 		t.Errorf("container inherited -e: %v %v", decl, items)
 	}
 	plan.Options.Command = "pnpm test"
-	_, decl, items = setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, decl, items = setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(decl) != 1 || decl[0].Value != "pnpm@12.3.4" {
 		t.Errorf("container lost prepared directory: %v %v", decl, items)
 	}
@@ -1675,13 +1662,13 @@ func TestSetupFunctionDirectory(t *testing.T) {
 		{"cd web", "back() { cd ..; }", "back"},
 	} {
 		plan.Options.PrepareCommands = prepare
-		_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(items) == 0 || len(decl) != 0 {
 			t.Errorf("%v: expected uncertain directory, got %v %v", prepare, decl, items)
 		}
 	}
 	plan.Options.PrepareCommands = []string{"cd web", "back() { cd ..; }"}
-	_, decl, _ := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, decl, _ := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(decl) != 1 || decl[0].Value != "pnpm@12.3.4" {
 		t.Errorf("unused function changed directory: %v", decl)
 	}
@@ -1728,7 +1715,7 @@ func TestSetupAutoExportPackageSelection(t *testing.T) {
 		plan.Name = "test"
 		plan.Options.PrepareCommands = tc.prepare
 		plan.Options.Command = "npm test"
-		_, _, items := setupPlanReview(t.TempDir(), config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(t.TempDir(), config.ProjectConfig{}, plan, false)
 		if (len(items) > 0) != tc.want {
 			t.Errorf("%v: %v", tc.prepare, items)
 		}
@@ -1783,7 +1770,7 @@ func TestSetupFunctionPackageScope(t *testing.T) {
 	plan.Name = "test"
 	plan.Options.PrepareCommands = []string{"run_tests() { pnpm test; }"}
 	plan.Options.Command = "cd web && run_tests"
-	_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	if len(decl) != 0 || len(items) == 0 || !strings.Contains(items[0].Detail, "directory") {
 		t.Errorf("function assumed definition scope: %v %v", decl, items)
 	}
@@ -1832,7 +1819,7 @@ func TestSetupPnpmLockEnvironment(t *testing.T) {
 			} else {
 				plan.Options.PrepareCommands = []string{"export " + key + "=other"}
 			}
-			if _, _, items := setupPlanReview(t.TempDir(), config.ProjectConfig{}, plan, nil, false); len(items) == 0 {
+			if _, _, items := setupPlanReview(t.TempDir(), config.ProjectConfig{}, plan, false); len(items) == 0 {
 				t.Errorf("%s %s: missing review", mode, key)
 			}
 		}
@@ -1924,7 +1911,7 @@ func TestSetupFunctionShadowsBuiltin(t *testing.T) {
 		plan.Name = "test"
 		plan.Options.PrepareCommands = commands[:len(commands)-1]
 		plan.Options.Command = commands[len(commands)-1]
-		if _, _, items := setupPlanReview(root, config.ProjectConfig{}, plan, nil, false); len(items) == 0 {
+		if _, _, items := setupPlanReview(root, config.ProjectConfig{}, plan, false); len(items) == 0 {
 			t.Errorf("%v: ignored shadowed test", commands)
 		}
 	}
@@ -1984,7 +1971,7 @@ func TestSetupIndependentPackageExports(t *testing.T) {
 		plan.Name = "test"
 		plan.Options.PrepareCommands = []string{prepare}
 		plan.Options.Command = "npm test"
-		if _, _, items := setupPlanReview(t.TempDir(), config.ProjectConfig{}, plan, nil, false); len(items) == 0 {
+		if _, _, items := setupPlanReview(t.TempDir(), config.ProjectConfig{}, plan, false); len(items) == 0 {
 			t.Errorf("%s: lost workspace selection", prepare)
 		}
 	}
@@ -2052,7 +2039,7 @@ func TestSetupSourcedDirectory(t *testing.T) {
 		plan.Name = "test"
 		plan.Options.PrepareCommands = []string{"cd web", source + " ../ci.sh"}
 		plan.Options.Command = "pnpm test"
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		uncertain := false
 		for _, item := range items {
 			uncertain = uncertain || strings.Contains(item.Detail, "working directory is dynamic")
@@ -2112,7 +2099,7 @@ func TestSetupFailedSourceDirectory(t *testing.T) {
 		plan.Name = "test"
 		plan.Options.PrepareCommands = []string{"cd web"}
 		plan.Options.Command = source + " || pnpm test"
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		uncertain := false
 		for _, item := range items {
 			uncertain = uncertain || strings.Contains(item.Detail, "working directory is dynamic")
@@ -2211,7 +2198,7 @@ func TestSetupEvalDirectory(t *testing.T) {
 	plan.Name = "test"
 	plan.Options.PrepareCommands = []string{"cd web", "eval 'cd ..'"}
 	plan.Options.Command = "pnpm test"
-	_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+	_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 	for _, item := range items {
 		if strings.Contains(item.Detail, "working directory is dynamic") {
 			return
@@ -2229,7 +2216,7 @@ func TestSetupDynamicDirectoryCall(t *testing.T) {
 		plan.Name = "test"
 		plan.Options.PrepareCommands = []string{"cd web", call}
 		plan.Options.Command = "npm test"
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		uncertain := false
 		for _, item := range items {
 			uncertain = uncertain || strings.Contains(item.Detail, "working directory is dynamic")
@@ -2428,7 +2415,7 @@ func TestSetupPackageScriptCDPath(t *testing.T) {
 		if command == "npm test" {
 			plan.Options.Env = map[string]string{"CDPATH": "packages"}
 		}
-		_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, decl, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		if len(decl) != 0 || len(items) == 0 {
 			t.Errorf("%s: selected wrong package %v %v", command, decl, items)
 		}
@@ -3518,7 +3505,7 @@ func TestSetupOpaqueInstallerPreparation(t *testing.T) {
 	plan.Name = "dependencies"
 	plan.Options.PrepareCommands = []string{"cd tools", "./install.sh"}
 	plan.Options.Command = "echo done"
-	_, _, items := setupPlanReview(root, config.ProjectConfig{}, plan, nil, false)
+	_, _, items := setupPlanReview(root, config.ProjectConfig{}, plan, false)
 	if len(items) != 1 || items[0].Check != "dependencies" || items[0].Kind != "opaque_entrypoint" || !strings.Contains(items[0].Note(), "tools/install.sh") {
 		t.Errorf("%v", items)
 	}
@@ -4210,15 +4197,14 @@ func TestSetupNpmOmittedDevHooks(t *testing.T) {
 		}
 	}
 	for command, want := range map[string]string{
-		"NODE_ENV=production npm install --omit=optional":            "20",
-		"NODE_ENV=production npm install --omit=optional --omit=dev": "installed",
-		"NODE_ENV=production npm install":                            "installed",
-		"NODE_ENV=production npm install --include=dev":              "20",
-		"env NODE_ENV=production npm ci":                             "installed",
-		"export NODE_ENV=production; npm ci":                         "installed",
-		"NODE_ENV=production npm ci && npm ci":                       "20",
-		importedWorkflowStepCommand(repoWorkflowRunStep{Command: "npm ci", Env: map[string]string{"NODE_ENV": "production"}}, true): "installed",
-		setupRuntimeCommandWithEnvironment("npm ci", map[string]string{"NODE_ENV": "production"}):                                   "installed",
+		"NODE_ENV=production npm install --omit=optional":                                         "20",
+		"NODE_ENV=production npm install --omit=optional --omit=dev":                              "installed",
+		"NODE_ENV=production npm install":                                                         "installed",
+		"NODE_ENV=production npm install --include=dev":                                           "20",
+		"env NODE_ENV=production npm ci":                                                          "installed",
+		"export NODE_ENV=production; npm ci":                                                      "installed",
+		"NODE_ENV=production npm ci && npm ci":                                                    "20",
+		setupRuntimeCommandWithEnvironment("npm ci", map[string]string{"NODE_ENV": "production"}): "installed",
 	} {
 		got, notes := setupDeclaredRuntimeRequirements(".", []string{command})
 		if got["node"] != want || len(notes) != 0 {
@@ -4242,7 +4228,7 @@ func TestSetupNpmOmittedDevHooks(t *testing.T) {
 		plan.Options.Env[tc.key] = tc.value
 		plan.Variants = tc.variants
 		plan.Options.Command = "npm ci && npm test"
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		got := false
 		for _, item := range items {
 			if item.Source == "dev/tools/.node-version" {
@@ -4259,7 +4245,7 @@ func TestSetupNpmOmittedDevHooks(t *testing.T) {
 		plan.Options.Env = map[string]string{"NODE_ENV": "production"}
 		plan.Options.PrepareCommands = []string{prepare}
 		plan.Options.Command = "npm ci && npm test"
-		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, nil, false)
+		_, _, items := setupPlanReview(".", config.ProjectConfig{}, plan, false)
 		got := false
 		for _, item := range items {
 			if item.Source == "dev/tools/.node-version" {
@@ -4336,46 +4322,6 @@ func TestSetupForwardedScriptRuntimes(t *testing.T) {
 			t.Errorf("%s selected %v", command, check.Runtimes)
 		}
 	}
-}
-
-func TestSetupImportedRuntimeConflict(t *testing.T) {
-	options, _ := newGuidedSetupReviewFixture(t)
-	writeFileForRepoMapTest(t, ".github/workflows/test.yml", `jobs:
-  spec:
-    runs-on: ubuntu-latest
-    steps:
-      - run: bundle exec rspec
-        working-directory: one
-      - run: bundle exec rspec
-        working-directory: two
-`)
-	writeFileForRepoMapTest(t, "one/.ruby-version", "3.4.6")
-	writeFileForRepoMapTest(t, "two/.ruby-version", "3.4.13")
-	options.ImportCandidate = "github-actions:.github/workflows/test.yml:spec"
-	options.WriteConfig = true
-	preview := func(stage string, wantConflict bool) string {
-		t.Helper()
-		report, err := buildSetupReport(options)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conflicts := 0
-		for _, item := range report.Environment.Unresolved {
-			if item.Subject == "ruby" && item.Check == report.Check && strings.Contains(item.Detail, "conflicts") {
-				conflicts++
-			}
-		}
-		if conflicts > 1 || (conflicts == 1) != wantConflict {
-			t.Errorf("%s: %v", stage, report.Environment.Unresolved)
-		}
-		return report.Environment.RuntimeRequirements["ruby"]
-	}
-	selected := preview("write", true)
-	options.ImportCandidate, options.WriteConfig = "", false
-	preview("saved", true)
-	writeFileForRepoMapTest(t, "one/.ruby-version", selected)
-	writeFileForRepoMapTest(t, "two/.ruby-version", selected)
-	preview("resolved", false)
 }
 
 func TestSetupNpmSelfInstallHooks(t *testing.T) {

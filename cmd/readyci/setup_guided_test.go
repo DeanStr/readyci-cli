@@ -498,20 +498,6 @@ func TestSetupCheckNameIsPositional(t *testing.T) {
 	}
 }
 
-func TestSetupInventoryDoesNotReportExistingCheckAsReady(t *testing.T) {
-	options, _ := newGuidedSetupReviewFixture(t)
-	writeFileForRepoMapTest(t, ".readyci.yml", "version: 1\nchecks:\n  old:\n    command: echo old\n")
-	writeFileForRepoMapTest(t, "Makefile", "test:\n\techo tests\n")
-	options.Force, options.ImportSource = true, "make"
-	report, err := buildSetupReport(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.SelectionStatus != "available" || report.Check != "" || report.Environment.WorkerCapability != nil || report.Environment.Status == "ready" {
-		t.Fatalf("inventory selected %q: %s %s", report.Check, report.SelectionStatus, report.Environment.Status)
-	}
-}
-
 func TestSetupExistingStrictKeepsNetworkRestriction(t *testing.T) {
 	options, _ := newGuidedSetupReviewFixture(t)
 	options.Profile = "strict"

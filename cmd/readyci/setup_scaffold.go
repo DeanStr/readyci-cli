@@ -24,10 +24,7 @@ type setupOptions struct {
 	Detect           bool
 	Force            bool
 	ApprovedProposal *setupReport
-	ImportSource     string
-	ImportCandidate  string
 	NetworkAllowlist []string
-	RuntimePins      map[string]string
 }
 
 func setupMakefileScaffold(apiURL, projectID string) string {

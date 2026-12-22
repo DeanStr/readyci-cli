@@ -150,16 +150,6 @@ artifacts:
 		if strings.TrimSpace(check.Timeout) != "" {
 			fmt.Fprintf(&b, "    timeout: %s\n", check.Timeout)
 		}
-		if imported := check.ImportedFrom; imported != nil {
-			// The candidate ID is repository-derived; quoting keeps it one scalar.
-			fmt.Fprintf(&b, "    imported_from:\n      candidate: %s\n", strconv.Quote(imported.Candidate))
-			if len(imported.RuntimePins) > 0 {
-				b.WriteString("      runtime_pins:\n")
-				for _, runtime := range sortedStringMapKeys(imported.RuntimePins) {
-					fmt.Fprintf(&b, "        %s: %s\n", runtime, strconv.Quote(imported.RuntimePins[runtime]))
-				}
-			}
-		}
 	}
 	fmt.Fprintf(&b, `
 network:

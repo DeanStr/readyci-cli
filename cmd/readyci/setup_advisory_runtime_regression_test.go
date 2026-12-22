@@ -14,10 +14,6 @@ import (
 
 const setupAdvisoryNodeTest = `{"name":"fixture","scripts":{"test":"vitest run"}}`
 
-func setupAdvisoryWorkflow(steps string) string {
-	return "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n" + steps
-}
-
 // Each repository shape is a common, valid project whose runtime declaration
 // setup cannot translate. Setup must keep proposing the command it proposed
 // before declarations were inspected, without sealing the declaration, and
@@ -30,7 +26,6 @@ func TestSetupUntranslatableRuntimeDeclarationsAreReviewNotes(t *testing.T) {
 		command string
 		runtime string
 		note    string
-		args    []string
 	}{
 		{
 			name:    "Makefile check delegating to Gradle",
@@ -38,32 +33,6 @@ func TestSetupUntranslatableRuntimeDeclarationsAreReviewNotes(t *testing.T) {
 			check:   "ci",
 			command: "make -f Makefile -- check",
 			runtime: "java",
-		},
-		{
-			name:    "Maven workflow with a vendor-prefixed .java-version",
-			files:   map[string]string{"pom.xml": "<project/>\n", ".java-version": "temurin-21\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: mvn -B test\n")},
-			check:   "test",
-			command: "bash -e -c 'mvn -B test'",
-			runtime: "java",
-			note:    `.java-version \"temurin-21\" is not emitted as a java runtime requirement`,
-		},
-		{
-			name:    "Ruby workflow",
-			files:   map[string]string{"Gemfile": "source 'https://rubygems.org'\n", ".ruby-version": "jruby-9.4.0.0\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: bundle exec rake test\n")},
-			check:   "test",
-			command: "bash -e -c 'bundle exec rake test'",
-			runtime: "ruby",
-			note:    `.ruby-version \"jruby-9.4.0.0\" is not emitted as a ruby runtime requirement`,
-			// Rake is not a recognized test entrypoint, so the job is selected explicitly.
-			args: []string{"--candidate", "github-actions:.github/workflows/ci.yml:test"},
-		},
-		{
-			name:    ".NET workflow",
-			files:   map[string]string{"app.sln": "", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: dotnet test\n")},
-			check:   "test",
-			command: "bash -e -c 'dotnet test'",
-			runtime: "dotnet",
-			note:    "dotnet (used by the selected command) is not emitted as a dotnet runtime requirement",
 		},
 		{
 			name:    "npm script running Bun",
@@ -114,36 +83,12 @@ func TestSetupUntranslatableRuntimeDeclarationsAreReviewNotes(t *testing.T) {
 			note:    `package.json (engines.node) \"*\" is not emitted as a node runtime requirement (unsupported version syntax`,
 		},
 		{
-			name:    "compatible-release Python",
-			files:   map[string]string{"pyproject.toml": "[project]\nname = \"fixture\"\nversion = \"0\"\nrequires-python = \"~=3.9\"\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: python -m pip install -e . && python -m pytest\n")},
-			check:   "test",
-			command: "bash -e -c 'python -m pip install -e . && python -m pytest'",
-			runtime: "python",
-			note:    `pyproject.toml (requires-python) \"~=3.9\" is not emitted as a python runtime requirement (unsupported version syntax`,
-		},
-		{
-			name:    "excluded Python series",
-			files:   map[string]string{"pyproject.toml": "[project]\nname = \"fixture\"\nversion = \"0\"\nrequires-python = \"!=3.8.*\"\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: python -m pip install -e . && python -m pytest\n")},
-			check:   "test",
-			command: "bash -e -c 'python -m pip install -e . && python -m pytest'",
-			runtime: "python",
-			note:    `pyproject.toml (requires-python) \"!=3.8.*\" is not emitted as a python runtime requirement (unsupported version syntax`,
-		},
-		{
 			name:    "Corepack pin without an approved archive",
 			files:   map[string]string{"package.json": `{"name":"fixture","packageManager":"pnpm@9.15.0+sha512.` + strings.Repeat("a", 128) + `","scripts":{"test":"vitest run"}}`, "pnpm-lock.yaml": "lockfileVersion: '9.0'\n"},
 			check:   "node",
 			command: "pnpm install --frozen-lockfile && pnpm test",
 			runtime: "pnpm",
 			note:    "no approved Ready CI pnpm archive matches this integrity pin",
-		},
-		{
-			name:    "setup-node lts/*",
-			files:   map[string]string{"package.json": setupAdvisoryNodeTest, "package-lock.json": "{}\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - uses: actions/setup-node@v4\n        with:\n          node-version: lts/*\n      - run: npm ci\n      - run: npm test\n")},
-			check:   "test",
-			command: "bash -e -c 'npm test'",
-			runtime: "node",
-			note:    `actions/setup-node node-version \"lts/*\" is not emitted as a node runtime requirement (moving, named or variant selectors are not resolved by setup); the runner image's installed node is used. Review it, or pin it with readyci setup --candidate ID --runtime node=VERSION.`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,11 +101,8 @@ func TestSetupUntranslatableRuntimeDeclarationsAreReviewNotes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.files[".github/workflows/ci.yml"] != "" && len(tc.args) == 0 {
-				tc.args = []string{"--candidate", setupSavedImportCandidate}
-			}
 			printed, err := captureStdoutForCLITest(t, func() error {
-				return setupCommand(append([]string{"--print", "--api-url", "http://127.0.0.1:9"}, tc.args...))
+				return setupCommand([]string{"--print", "--api-url", "http://127.0.0.1:9"})
 			})
 			if err != nil {
 				t.Fatalf("runtime declaration failed setup in %s: %v", repo, err)

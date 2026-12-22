@@ -63,8 +63,6 @@ func run(args []string) error {
 		return configCommand(args[1:])
 	case "plan":
 		return planCommand(args[1:])
-	case "import":
-		return importCommand(args[1:])
 	case "sync":
 		return syncCommand(args[1:])
 	case "doctor":

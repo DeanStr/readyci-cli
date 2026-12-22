@@ -33,7 +33,7 @@ func TestAgentSkillSetupProtocolMatchesTheCLI(t *testing.T) {
 		return report
 	}
 	report := preview()
-	if report.SelectionStatus != "selected" || report.SelectionReason != setupLocalScope || len(report.ImportCandidates) != 0 || report.ProposedConfig == "" {
+	if report.SelectionStatus != "selected" || report.SelectionReason != setupLocalScope || report.ProposedConfig == "" {
 		t.Fatalf("preview did not expose the language default and its gaps: %+v", report)
 	}
 	run := func(command func([]string) error, args ...string) string {
@@ -49,7 +49,7 @@ func TestAgentSkillSetupProtocolMatchesTheCLI(t *testing.T) {
 		t.Fatalf("saved configuration did not validate:\n%s", output)
 	}
 	report = preview("--check", "test")
-	if report.ConfigStatus != "ok" || report.Check != "test" || report.Environment == nil || report.ImportScope != nil || len(report.ImportCandidates) != 0 || report.ProposedConfig != "" {
+	if report.ConfigStatus != "ok" || report.Check != "test" || report.Environment == nil || report.ProposedConfig != "" {
 		t.Fatalf("direct configuration was not respected: %+v", report)
 	}
 	var dryRun struct {

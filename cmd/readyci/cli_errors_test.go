@@ -273,7 +273,6 @@ func TestCLIValidationFailuresUseConfigErrorTaxonomy(t *testing.T) {
 		{name: "unknown instructions install target", run: func() error {
 			return agentInstructionsInstallCommand([]string{"--target", "bogus"})
 		}},
-		{name: "unknown import source", run: func() error { return importCommand([]string{"bogus", "--json"}) }},
 		{name: "unknown verification check", run: func() error {
 			_, err := recommendAgentCheckWithIntent(config.ProjectConfig{Checks: map[string]config.CheckConfig{"test": {Command: "true"}}}, "missing", "", agentIntentEditLoop)
 			return err

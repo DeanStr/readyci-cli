@@ -9,6 +9,11 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/config"
 )
 
+func setupDetectedTemplate(root, projectID string, options setupOptions) (string, error) {
+	proposal, err := setupDetectedProposal(root, projectID, options)
+	return proposal.template, err
+}
+
 func TestSetupNativeSelectionDoesNotBypassConditionalRootMakeTests(t *testing.T) {
 	for _, tc := range []struct {
 		file, target string
@@ -36,15 +41,7 @@ func TestSetupNativeSelectionDoesNotBypassConditionalRootMakeTests(t *testing.T)
 			} else {
 				writeFileForRepoMapTest(t, filepath.Join(repo, tc.file), contents)
 			}
-			candidates := setupImportCandidates(repo, "")
 			wantID := "make:" + tc.file + ":" + tc.target
-			found := false
-			for _, candidate := range candidates {
-				found = found || candidate.ID == wantID && len(candidate.Unsupported) > 0
-			}
-			if !found {
-				t.Fatalf("fixture lost its unsupported logical root entrypoint: %+v", candidates)
-			}
 			template, err := setupDetectedTemplate(repo, "fixture", setupOptions{Profile: "remote-ci"})
 			if err == nil || template != "" || !strings.Contains(err.Error(), "configuration required") || !strings.Contains(err.Error(), wantID) {
 				t.Fatalf("conditional root scope was bypassed: template=%q err=%v", template, err)
@@ -134,20 +131,6 @@ func TestSetupNativeSelectionAcceptsInternalMakefileSymlink(t *testing.T) {
 	}
 }
 
-func TestSetupNativeSelectionCanUseAConcreteUpstreamJob(t *testing.T) {
-	repo := t.TempDir()
-	writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module example.test/fixture\n")
-	writeFileForRepoMapTest(t, filepath.Join(repo, "Makefile"), "ifdef ENABLE_TESTS\ntest:\n\thack/run-tests.sh\nendif\n")
-	writeFileForRepoMapTest(t, filepath.Join(repo, ".github", "workflows", "ci.yml"), "jobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./pkg/unit/...\n")
-	template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:unit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(template, "go test ./pkg/unit/...") || strings.Contains(template, "go test ./...") {
-		t.Fatalf("concrete upstream scope was replaced: %s", template)
-	}
-}
-
 func TestSetupNativeSelectionRespectsMakeTargetPrecedence(t *testing.T) {
 	for _, tc := range []struct {
 		name, firstFile, firstSource, lowerSource string
@@ -193,16 +176,5 @@ func TestSetupRootMakePreservesCheckoutSpelling(t *testing.T) {
 		if err != nil || len(m.Targets) != 1 || m.Targets[0].Path != name {
 			t.Errorf("%s: %v %v", name, m.Targets, err)
 		}
-	}
-}
-
-func TestSetupRubyInvocationRequiresExecution(t *testing.T) {
-	for _, cmd := range []string{"ruby -c bin/rspec", "ruby -wc bin/rspec", "ruby -c -S rake test", "bundle exec ruby -c bin/rails test", "ruby --version bin/rspec"} {
-		if shellCommandLooksLikeVerification(cmd) {
-			t.Errorf("does not run tests: %s", cmd)
-		}
-	}
-	if !shellCommandLooksLikeVerification("ruby -Ici bin/rspec") {
-		t.Error("missed executable RSpec binstub")
 	}
 }

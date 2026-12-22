@@ -11,25 +11,22 @@ import (
 )
 
 type setupReport struct {
-	APIURL           string                  `json:"api_url"`
-	ProjectID        string                  `json:"project_id"`
-	ConfigPath       string                  `json:"config_path,omitempty"`
-	ConfigStatus     string                  `json:"config_status"`
-	AuthStatus       string                  `json:"auth_status"`
-	TeamID           string                  `json:"team_id,omitempty"`
-	PlanID           string                  `json:"plan_id,omitempty"`
-	Check            string                  `json:"check,omitempty"`
-	Checks           []string                `json:"checks,omitempty"`
-	Written          []string                `json:"written,omitempty"`
-	Warnings         []string                `json:"warnings,omitempty"`
-	Next             []string                `json:"next"`
-	ImportCandidates []repoImportCandidate   `json:"import_candidates,omitempty"`
-	SelectionStatus  string                  `json:"selection_status,omitempty"`
-	SelectionReason  string                  `json:"selection_reason,omitempty"`
-	ImportScope      *setupImportScope       `json:"import_scope,omitempty"`
-	ProposedConfig   string                  `json:"proposed_config,omitempty"`
-	Environment      *setupEnvironmentReport `json:"environment,omitempty"`
-	RuntimePins      map[string]string       `json:"runtime_pins,omitempty"`
+	APIURL          string                  `json:"api_url"`
+	ProjectID       string                  `json:"project_id"`
+	ConfigPath      string                  `json:"config_path,omitempty"`
+	ConfigStatus    string                  `json:"config_status"`
+	AuthStatus      string                  `json:"auth_status"`
+	TeamID          string                  `json:"team_id,omitempty"`
+	PlanID          string                  `json:"plan_id,omitempty"`
+	Check           string                  `json:"check,omitempty"`
+	Checks          []string                `json:"checks,omitempty"`
+	Written         []string                `json:"written,omitempty"`
+	Warnings        []string                `json:"warnings,omitempty"`
+	Next            []string                `json:"next"`
+	SelectionStatus string                  `json:"selection_status,omitempty"`
+	SelectionReason string                  `json:"selection_reason,omitempty"`
+	ProposedConfig  string                  `json:"proposed_config,omitempty"`
+	Environment     *setupEnvironmentReport `json:"environment,omitempty"`
 
 	generatedItems  []setupUnresolvedItem
 	unsavedProposal bool
@@ -49,16 +46,12 @@ func setupCommand(args []string) error {
 	profile := fs.String("profile", "remote-ci", "setup profile: remote-ci or strict")
 	image := fs.String("image", "", "runner image for the generated configuration")
 	networkAllowlist := fs.String("network-allowlist", "", "replace generated network policy with this reviewed comma-separated allowlist for the entire check")
-	var runtimeSelections stringSliceFlag
-	fs.Var(&runtimeSelections, "runtime", "pin an imported workflow runtime numerically, e.g. node=24 or python=3.12; repeatable for node, go, python, java, ruby, pnpm")
 	printConfig := fs.Bool("print", false, "print starter configuration without authentication, network access, or writes")
 	preview := fs.Bool("preview", false, "inspect setup without writing files, signing in, or running checks")
 	yes := fs.Bool("yes", false, "save configuration and run the first check without prompts; requires authentication")
 	runCheck := fs.Bool("run", false, "preview and run the selected remote check")
 	writeConfig := fs.Bool("write-config", false, "write .readyci.yml when no config exists")
 	detect := fs.Bool("detect", true, "suggest checks from root Make targets and Go, Rust or Node.js projects")
-	importSource := fs.String("import", "", "list existing commands with --preview --import make or github-actions")
-	importCandidate := fs.String("candidate", "", "import one ID from setup --preview --import SOURCE")
 	force := fs.Bool("force", false, "allow replacing existing Ready CI configuration")
 	makefile := fs.Bool("makefile", false, "print Makefile wrapper targets for Ready CI")
 	writeMakefile := fs.Bool("write-makefile", false, "write Ready CI Makefile wrapper targets to readyci.mk")
@@ -70,22 +63,14 @@ func setupCommand(args []string) error {
 		return cliConfigError(err.Error(), err)
 	}
 	if fs.NArg() != 0 {
-		return cliConfigError("usage: readyci setup [--yes|--preview] [--api-url URL] [--token TOKEN] [--project PROJECT] [--check NAME] [--profile remote-ci|strict] [--runtime NAME=VERSION] [--write-config] [--run] [--write-makefile] [--write-helpers] [--detect=false] [--force] [--makefile] [--helper NAME] [--write-helper] [--json]", nil)
+		return cliConfigError("usage: readyci setup [--yes|--preview] [--api-url URL] [--token TOKEN] [--project PROJECT] [--check NAME] [--profile remote-ci|strict] [--write-config] [--run] [--write-makefile] [--write-helpers] [--detect=false] [--force] [--makefile] [--helper NAME] [--write-helper] [--json]", nil)
 	}
 	if *profile != "remote-ci" && *profile != "strict" {
 		return cliConfigError(fmt.Sprintf("unknown setup profile %q", *profile), nil)
 	}
-	runtimePins, err := parseSetupRuntimePins(runtimeSelections)
-	if err != nil {
-		return err
-	}
 	helperName := strings.TrimSpace(*helper)
 	scaffold := *makefile || helperName != ""
 	helperOutput := scaffold || *writeMakefile || *writeHelpers || *writeHelper
-	importing := *importSource != "" || *importCandidate != ""
-	if len(runtimePins) > 0 && (!*detect || helperOutput || *importSource == "make") {
-		return cliConfigError("--runtime requires detected workflow setup without helper output", nil)
-	}
 	var reviewedNetwork []string
 	if flagProvided(fs, "network-allowlist") {
 		var err error
@@ -97,22 +82,7 @@ func setupCommand(args []string) error {
 			return cliConfigError("--network-allowlist configures generated project checks and cannot be combined with helper output", nil)
 		}
 	}
-	if *importSource != "" && *importSource != "make" && *importSource != "github-actions" {
-		return cliConfigError("--import must be make or github-actions", nil)
-	}
-	if importing && (!*detect || helperOutput) {
-		return cliConfigError("import selection requires detected setup without helper output", nil)
-	}
-	if len(runtimePins) > 0 && !importing {
-		return cliConfigError("--runtime requires --candidate ID or --preview --import github-actions", nil)
-	}
 	explicitAction := flagProvided(fs, "write-config") || flagProvided(fs, "run") || *writeMakefile || *writeHelpers || *writeHelper
-	if *importSource != "" && *importCandidate == "" && (explicitAction || !*preview && !*jsonOutput) {
-		return cliConfigError("--import requires --candidate ID. List commands with readyci setup --preview --import "+*importSource, nil)
-	}
-	if importing && *runCheck && !*writeConfig {
-		return cliConfigError("running an imported candidate requires saving it with --write-config, or use guided setup", nil)
-	}
 	inspection := *preview || *printConfig || *jsonOutput || scaffold
 	if *yes && (explicitAction || inspection) {
 		return cliConfigError("--yes runs guided setup; do not combine it with preview, JSON, or explicit write/run options", nil)
@@ -135,10 +105,7 @@ func setupCommand(args []string) error {
 		WriteHelpers:     *writeHelpers,
 		Detect:           *detect,
 		Force:            *force,
-		ImportSource:     *importSource,
-		ImportCandidate:  *importCandidate,
 		NetworkAllowlist: reviewedNetwork,
-		RuntimePins:      runtimePins,
 	}
 	if *printConfig {
 		if *runCheck || *writeConfig || helperOutput || *jsonOutput {
@@ -170,12 +137,6 @@ func setupCommand(args []string) error {
 			return cliConfigError("guided setup requires a terminal; use readyci setup --yes for automation or --preview to inspect setup", nil)
 		}
 		return guidedSetup(options, os.Stdin, os.Stdout, *yes)
-	}
-	if importing && !explicitAction {
-		// An inspection writes nothing, so it shows the candidates and the
-		// replacement beside an existing configuration. Saving one still
-		// needs --force.
-		options.Force = true
 	}
 	report, err := buildSetupReport(options)
 	if err != nil {

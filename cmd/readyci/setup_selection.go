@@ -11,7 +11,7 @@ import (
 
 // Detection is a static source inspection. Never execute repository Makefiles,
 // scripts, package managers, or workflow actions to discover a command. Only
-// root entrypoints are proposed; workflow jobs are imported by explicit choice.
+// root entrypoints are proposed; a workflow job is never chosen.
 func setupDetectedProposal(root, projectID string, options setupOptions) (setupRootProposal, error) {
 	makeMap, err := setupRootMake(root)
 	if err != nil {
@@ -22,7 +22,7 @@ func setupDetectedProposal(root, projectID string, options setupOptions) (setupR
 		return setupRootProposal{}, err
 	}
 	if proposal.template == "" {
-		return setupRootProposal{}, cliConfigError("configuration required: no supported root test entrypoint was found. Write .readyci.yml with the repository's test command or inspect jobs with readyci setup --preview --import github-actions", nil)
+		return setupRootProposal{}, cliConfigError("configuration required: no supported root test entrypoint was found. Write .readyci.yml with the repository's test command, then review it with readyci setup --preview --check NAME", nil)
 	}
 	if setupHasWorkflows(root) {
 		proposal.template += "\n# " + setupLocalScope + "\n"
@@ -89,27 +89,6 @@ func setupRootMake(root string) (repoMakeMap, error) {
 	return makeMap, nil
 }
 
-// Resolve static Ruby launchers identically for test and publication detection.
-func setupRubyCommand(args []shellWord) (string, []shellWord) {
-	for len(args) > 0 && !args[0].Dynamic {
-		name := filepath.Base(normalizeCommandInvocationToken(args[0].Text))
-		if name == "bundle" || name == "bundler" {
-			if command := setupBundlerCommand(args[1:]); len(command) > 0 {
-				args = executableShellArgs(command)
-				continue
-			}
-		}
-		if name == "ruby" {
-			if script := rubySearchCommand(args[1:]); len(script) > 0 {
-				args = script
-				continue
-			}
-		}
-		return name, args
-	}
-	return "", args
-}
-
 // RubyGems can select an executable version with _VERSION_.
 func setupBundlerCommand(args []shellWord) []shellWord {
 	if len(args) > 0 && !args[0].Dynamic && len(args[0].Text) > 2 && strings.HasPrefix(args[0].Text, "_") && strings.HasSuffix(args[0].Text, "_") {
@@ -142,128 +121,6 @@ func bundleExecArgs(args []shellWord) []shellWord {
 		}
 	}
 	return nil
-}
-
-// Ruby can search PATH with -S or run a binstub by its explicit path.
-// Leave other scripts intact for Ruby test-file detection.
-func rubySearchCommand(args []shellWord) []shellWord {
-	search := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg.Dynamic {
-			return nil
-		}
-		switch arg.Text {
-		case "-I", "-r", "-C", "-E", "-F":
-			i++
-		case "--help", "-h", "--version", "--copyright", "--dump":
-			return nil
-		case "--":
-			return rubyLauncherScript(args[i+1:], search)
-		default:
-			if !strings.HasPrefix(arg.Text, "-") {
-				return rubyLauncherScript(args[i:], search)
-			}
-			// Syntax checks and inline code do not execute the next script.
-			flags := strings.TrimLeft(strings.TrimPrefix(arg.Text, "-"), "wWdSv")
-			if strings.HasPrefix(flags, "c") || strings.HasPrefix(flags, "e") || strings.HasPrefix(arg.Text, "--dump=") {
-				return nil
-			}
-			if strings.Trim(arg.Text, "-wWdSv") == "" && strings.Contains(arg.Text, "S") {
-				search = true
-			}
-		}
-	}
-	return nil
-}
-
-func rubyLauncherScript(args []shellWord, search bool) []shellWord {
-	if len(args) == 0 || args[0].Dynamic {
-		return nil
-	}
-	if search {
-		return args
-	}
-	switch filepath.Base(args[0].Text) {
-	case "rake", "gem", "bundle", "bundler", "rspec", "rails":
-		return args
-	}
-	return nil
-}
-
-func rakeSkipsTasks(option string) bool {
-	switch option {
-	case "--execute", "--execute-print", "--list", "--tasks", "--describe", "--prereqs", "--where":
-		return true
-	}
-	if !strings.HasPrefix(option, "-") || strings.HasPrefix(option, "--") {
-		return false
-	}
-	// Short switches can be combined (-AT). Stop at an option that
-	// takes an argument so a path or Ruby code is never parsed as flags.
-	for _, flag := range option[1:] {
-		switch flag {
-		case 'A', 'B', 'G', 'g', 'm', 'N', 'q', 's', 'v', 'X':
-			continue
-		case 'D', 'e', 'h', 'H', 'n', 'P', 'p', 'T', 'V', 'W':
-			return true
-		default:
-			return false
-		}
-	}
-	return false
-}
-
-func setupRubyTestInvocation(args []shellWord) bool {
-	name, args := setupRubyCommand(args)
-	if name == "" {
-		return false
-	}
-	for _, arg := range args[1:] {
-		option, _, _ := strings.Cut(arg.Text, "=")
-		if name == "rake" && rakeSkipsTasks(option) {
-			return false
-		}
-		switch option {
-		case "--help", "-h", "--version", "--dry-run", "--dryrun":
-			return false
-		case "--init", "-v":
-			if name == "rspec" {
-				return false
-			}
-		}
-	}
-	switch name {
-	case "rspec":
-		return true
-	case "rake", "rails":
-		if len(args) > 1 && !args[1].Dynamic {
-			switch args[1].Text {
-			case "test", "spec", "test:all", "test:unit", "test:integration", "test:system", "test:models", "test:controllers", "test:functionals", "test:helpers", "test:mailers", "test:jobs":
-				return true
-			}
-		}
-	case "ruby":
-		for i := 1; i < len(args); i++ {
-			arg := args[i]
-			if arg.Text == "-I" {
-				i++ // The next argument is a load path, not the script.
-				continue
-			}
-			if arg.Dynamic {
-				return false
-			}
-			if strings.HasPrefix(arg.Text, "-I") || arg.Text == "-w" {
-				continue
-			}
-			// Support scripts and fixture generators often live beside tests.
-			path := filepath.ToSlash(filepath.Clean(arg.Text))
-			file := filepath.Base(path)
-			return path == "test/runner.rb" || strings.HasSuffix(file, "_test.rb") ||
-				strings.HasPrefix(file, "test_") && strings.HasSuffix(file, ".rb") && file != "test_helper.rb"
-		}
-	}
-	return false
 }
 
 // npm's test aliases apply to subcommands, never to the name after run.
@@ -379,47 +236,4 @@ func setupNodeOption(manager, option, arg string) (takesValue, known bool) {
 		}
 	}
 	return false, false
-}
-
-func setupWorkflowMakeRequirements(makeMap repoMakeMap, steps []repoWorkflowRunStep) []string {
-	var unsupported []string
-	for _, step := range steps {
-		for _, parsed := range shellCommandsFromCommand(commandWithWorkingDirectory(step.Command, step.WorkingDirectory)) {
-			executable := executableShellCommandFromCommand(parsed)
-			args := executable.Args
-			if len(args) == 0 || args[0].Dynamic || !isMakeExecutable(args[0].Text) {
-				continue
-			}
-			invocation, ok := parseMakeArguments(executable.Dir, args[1:])
-			if executable.DirDynamic || !ok || invocation.unresolved {
-				unsupported = append(unsupported, "Make invocation has dynamic or unsupported file, directory, or target arguments; configure it explicitly")
-				continue
-			}
-			dir, file := invocation.dir, invocation.file
-			if file == "" {
-				for _, name := range defaultMakefiles {
-					candidate := filepath.ToSlash(filepath.Join(dir, name))
-					if containsString(makeMap.Files, candidate) {
-						file = name
-						break
-					}
-				}
-			}
-			selected := filepath.ToSlash(filepath.Join(dir, file))
-			if file == "" || !filepath.IsLocal(selected) {
-				unsupported = append(unsupported, "Make invocation has no statically inspectable Makefile in its working directory")
-				continue
-			}
-			for _, name := range invocation.targets {
-				found := false
-				for _, target := range makeMap.Targets {
-					found = found || target.Path == selected && target.Name == name && !target.Conditional
-				}
-				if !found {
-					unsupported = append(unsupported, fmt.Sprintf("Make target %q is not statically defined in %s; included, generated, or conditional rules require explicit configuration", name, selected))
-				}
-			}
-		}
-	}
-	return uniqueStrings(unsupported)
 }

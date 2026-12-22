@@ -24,8 +24,6 @@ type detectedCheck struct {
 	ConcurrencyGroup    string
 	ConcurrencyLimit    int
 	KeepFailed          bool
-	// ImportedFrom is set for checks generated from an import candidate.
-	ImportedFrom *config.CheckImportConfig
 }
 
 type detectedService struct {

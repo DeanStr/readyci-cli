@@ -19,38 +19,9 @@ func proposeSetupConfig(root, projectID string, options setupOptions) (setupRepo
 	var err error
 	switch {
 	case options.ApprovedProposal != nil:
-		report.ImportScope = options.ApprovedProposal.ImportScope
 		report.ProposedConfig = options.ApprovedProposal.ProposedConfig
 		report.generatedItems = options.ApprovedProposal.generatedItems
 		return report, nil
-	case options.ImportSource != "" || options.ImportCandidate != "":
-		all := setupImportCandidates(root, "", options.RuntimePins)
-		candidates := filterSetupImportCandidates(all, options.ImportSource)
-		if options.ImportCandidate == "" {
-			report.ImportCandidates = candidates
-			for _, candidate := range candidates {
-				if len(candidate.Unsupported) != 0 {
-					continue
-				}
-				if _, err := selectSetupImport(candidate.ID, candidates); err == nil {
-					report.SelectionStatus = "available"
-					report.SelectionReason = "Select one command with --candidate ID."
-					return report, nil
-				}
-			}
-			report.SelectionStatus = "configuration_required"
-			report.SelectionReason = "All matching commands require manual configuration. Write a check in .readyci.yml."
-			if len(candidates) == 0 {
-				report.SelectionReason = "No matching commands found. Write a check in .readyci.yml."
-			}
-			report.Warnings = append(report.Warnings, report.SelectionReason)
-			return report, nil
-		}
-		candidate, err := selectSetupImport(options.ImportCandidate, candidates)
-		if err != nil {
-			return report, err
-		}
-		report.ImportScope = selectedSetupImportScope(*candidate, all)
 	case options.Detect:
 		proposal, err := setupDetectedProposal(root, projectID, options)
 		if err != nil {
@@ -61,10 +32,6 @@ func proposeSetupConfig(root, projectID string, options setupOptions) (setupRepo
 		template = remoteCIProjectTemplateWithStandardHelpers(projectID, options.Image, options.Profile)
 	default:
 		template = remoteCIProjectTemplate(projectID, options.Image)
-	}
-	if report.ImportScope != nil {
-		template, report.generatedItems = setupImportedProposal(root, options, projectID, report.ImportScope.Selected)
-		template = appendSetupImportScope(template, report.ImportScope)
 	}
 	report.ProposedConfig, err = applySetupNetworkPolicy(template, options)
 	return report, err
@@ -106,14 +73,8 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 	if err := validateControlFreeValue("project_id", projectID); err != nil {
 		return setupReport{}, err
 	}
-	if (options.ImportSource != "" || options.ImportCandidate != "") && configPath != "" && !options.Force {
-		return setupReport{}, cliConfigError("import selection would replace existing configuration; use --force after reviewing it", nil)
-	}
 	if len(options.NetworkAllowlist) > 0 && configPath != "" && !options.Force {
 		return setupReport{}, cliConfigError("--network-allowlist replaces generated configuration; use --force to review regeneration, or readyci check --network-mode allowlist --network-allowlist HOSTS for an existing check", nil)
-	}
-	if len(options.RuntimePins) > 0 && configPath != "" && !options.Force {
-		return setupReport{}, cliConfigError("--runtime selects generated workflow runtimes; use --force to review regeneration of existing configuration", nil)
 	}
 	var report setupReport
 	if configPath == "" || options.Force {
@@ -123,7 +84,7 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 		}
 		report, err = proposeSetupConfig(root, projectID, options)
 		if err != nil {
-			if options.WriteConfig || options.ImportCandidate != "" || !options.Detect {
+			if options.WriteConfig || !options.Detect {
 				return setupReport{}, err
 			}
 			report.SelectionStatus = "configuration_required"
@@ -149,7 +110,7 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 	}
 	if options.WriteConfig && (configPath == "" || options.Force) {
 		if report.ProposedConfig == "" {
-			return setupReport{}, cliConfigError("writing an imported check requires --candidate ID", nil)
+			return setupReport{}, cliConfigError("configuration required: no configuration was proposed. Write a check in .readyci.yml", nil)
 		}
 		writePath, err := initConfigPath(options.Force)
 		if err != nil {
@@ -183,14 +144,11 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 	report.ProjectID = projectID
 	report.Check = strings.TrimSpace(options.CheckName)
 	report.Checks = sortedCheckNames(cfg.Checks)
-	report.RuntimePins = copyStringMap(options.RuntimePins)
 	if report.ProposedConfig != "" {
 		report.unsavedProposal = !options.WriteConfig
 		report.SelectionStatus = "selected"
 		report.SelectionReason = "Review the commands and network access."
-		if report.ImportScope != nil {
-			report.SelectionReason = report.ImportScope.Coverage
-		} else if options.Detect && setupHasWorkflows(".") {
+		if options.Detect && setupHasWorkflows(".") {
 			report.SelectionReason = setupLocalScope
 			report.Warnings = append(report.Warnings, setupLocalScope)
 		}
@@ -220,7 +178,7 @@ func buildSetupReport(options setupOptions) (setupReport, error) {
 		report.SelectionReason = "Define a test check in " + defaultString(report.ConfigPath, ".readyci.yml") + " before running setup."
 		report.Warnings = append(report.Warnings, report.SelectionReason)
 		report.Check = ""
-	case report.SelectionStatus == "available" || report.SelectionStatus == "configuration_required":
+	case report.SelectionStatus == "configuration_required":
 		// A replacement inventory has no selected check, even when the file
 		// being replaced contains a runnable check.
 		report.Check = ""
@@ -371,12 +329,7 @@ func setupNextCommands(report setupReport, options setupOptions) []string {
 	if options.CheckName != "" {
 		setup += " --check " + shellQuoteArg(options.CheckName)
 	}
-	setup += setupRuntimePinNextFlags(report.RuntimePins)
 	switch {
-	case report.SelectionStatus == "available":
-		commands = append(commands, setup+" --candidate ID")
-	case report.ImportScope != nil && !options.WriteConfig:
-		commands = append(commands, setup+" --candidate "+shellQuoteArg(report.ImportScope.Selected.ID)+" --write-config")
 	case report.ConfigStatus == "missing" || report.ProposedConfig != "" && !options.WriteConfig:
 		commands = append(commands, setup)
 	case report.Check == "affected" || report.Check == "touched":
@@ -414,28 +367,6 @@ func printSetupReport(report setupReport) {
 	if report.Check != "" {
 		fmt.Printf("Check %s\n", report.Check)
 	}
-	if report.SelectionStatus == "available" {
-		fmt.Println(report.SelectionReason)
-	}
-	if report.ImportScope != nil {
-		fmt.Printf("selected_candidate: %s\n", report.ImportScope.Selected.ID)
-		if matrix := setupImportMatrixDescription(report.ImportScope.Selected.Matrix); matrix != "" {
-			fmt.Printf("selected_matrix: %s\n", matrix)
-		}
-		fmt.Printf("scope: %s\n", report.ImportScope.Coverage)
-		for _, requirement := range report.ImportScope.Selected.Requirements {
-			fmt.Printf("  review: %s\n", requirement)
-		}
-		for _, omitted := range report.ImportScope.Omitted {
-			fmt.Printf("not_imported: %s\n", omitted.ID)
-			if matrix := setupImportMatrixDescription(omitted.Matrix); matrix != "" {
-				fmt.Printf("  matrix: %s\n", matrix)
-			}
-			for _, blocker := range omitted.Unsupported {
-				fmt.Printf("  blocked: %s\n", blocker)
-			}
-		}
-	}
 	if report.ProposedConfig != "" && len(report.Written) == 0 {
 		printSetupCommands(os.Stdout, report.config)
 	}
@@ -450,32 +381,6 @@ func printSetupReport(report setupReport) {
 	}
 	for _, warning := range report.Warnings {
 		fmt.Printf("warning: %s\n", warning)
-	}
-	// Each unresolved note prints once: the environment's items above, then
-	// the first candidate that adds another.
-	listed := map[string]bool{}
-	if report.Environment != nil {
-		for _, item := range report.Environment.Unresolved {
-			listed[item.Note()] = true
-		}
-	}
-	for _, candidate := range report.ImportCandidates {
-		fmt.Printf("import_candidate: %s · %s\n", candidate.ID, candidate.Command)
-		if matrix := setupImportMatrixDescription(candidate.Matrix); matrix != "" {
-			fmt.Printf("  matrix: %s\n", matrix)
-		}
-		for _, requirement := range candidate.Requirements {
-			fmt.Printf("  review: %s\n", requirement)
-		}
-		for _, item := range candidate.Unresolved {
-			if !listed[item.Note()] {
-				listed[item.Note()] = true
-				fmt.Printf("  unresolved (%s): %s\n", item.Kind, item.Detail)
-			}
-		}
-		for _, unsupported := range candidate.Unsupported {
-			fmt.Printf("  manual_configuration: %s\n", unsupported)
-		}
 	}
 	fmt.Println("next:")
 	for _, command := range report.Next {

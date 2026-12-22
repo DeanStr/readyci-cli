@@ -191,39 +191,6 @@ func printProjectConfigSuggestions(response preflightapi.ConfigSuggestionsRespon
 	}
 }
 
-func importCommand(args []string) error {
-	if len(args) == 0 {
-		return cliConfigError("usage: readyci import make|github-actions [--json]", nil)
-	}
-	source := args[0]
-	fs := flag.NewFlagSet("import "+source, flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	jsonOutput := fs.Bool("json", false, "print machine-readable JSON")
-	if err := fs.Parse(args[1:]); err != nil {
-		return cliConfigError(err.Error(), err)
-	}
-	if fs.NArg() != 0 {
-		return cliConfigError(fmt.Sprintf("usage: readyci import %s [--json]", source), nil)
-	}
-	if source != "make" && source != "github-actions" {
-		return cliConfigError(fmt.Sprintf("unknown import source %q (available: make, github-actions)", source), nil)
-	}
-	loaded, err := loadRepoMapConfig(".")
-	if err != nil {
-		return err
-	}
-	ctx, stop := signalContext()
-	defer stop()
-	repo := buildRepoMapReport(ctx, repoMapRoot(".", loaded.Path), loaded.Config, loaded.Path)
-	repo.Inferred = loaded.Inferred
-	report := buildRepoImportReport(source, repo)
-	if *jsonOutput {
-		return writeJSONOutput(report)
-	}
-	printRepoImportReport(report)
-	return nil
-}
-
 func loadRepoMapConfig(cwd string) (loadedReadyCIConfig, error) {
 	cfg, path, err := config.LoadProjectConfig(cwd)
 	if err != nil {

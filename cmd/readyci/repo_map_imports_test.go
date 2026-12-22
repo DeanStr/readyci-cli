@@ -2,144 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"testing"
 
 	"github.com/DeanStr/readyci-cli/pkg/config"
 )
-
-func TestImportMakeReportsWrapperCandidates(t *testing.T) {
-	repo := chdirCLITestRepo(t, "repo-import-make")
-	writeRepoMapFixture(t, repo)
-	writeFileForRepoMapTest(t, filepath.Join(repo, ".readyci.yml"), `
-project_id: airline
-checks:
-  ci:
-    command: make check-ci
-  db:
-    command: make check-ci-db-parallel
-`)
-	output, err := captureStdoutForCLITest(t, func() error {
-		return importCommand([]string{"make", "--json"})
-	})
-	if err != nil {
-		t.Fatalf("import make: %v\n%s", err, output)
-	}
-	var report repoImportReport
-	if decodeErr := json.Unmarshal([]byte(output), &report); decodeErr != nil {
-		t.Fatalf("decode import report: %v\n%s", decodeErr, output)
-	}
-	if report.Source != "make" || !importReportHasCheck(report, "ci") || !importReportHasCheck(report, "db") {
-		t.Fatalf("import report = %+v, want ci and db Make candidates", report)
-	}
-	if report.Mode != "preview" {
-		t.Fatalf("import report mode = %q, want preview", report.Mode)
-	}
-	if !importReportHasNameContaining(report, "target remote-check-ci:") {
-		t.Fatalf("import report = %+v, want Make candidate named with enclosing target", report)
-	}
-}
-
-func TestImportMakeReportsOrdinaryVerificationTargets(t *testing.T) {
-	repo := chdirCLITestRepo(t, "repo-import-make-ordinary")
-	writeFileForRepoMapTest(t, filepath.Join(repo, "Makefile"), `
-check-ci:
-	go test ./...
-lint:
-	golangci-lint run
-bootstrap:
-	echo setup
-`)
-	writeFileForRepoMapTest(t, filepath.Join(repo, "cli", "Makefile"), `
-check:
-	go test ./...
-`)
-	writeFileForRepoMapTest(t, filepath.Join(repo, ".readyci.yml"), `
-project_id: airline
-checks:
-  ci:
-    command: make check-ci
-`)
-	output, err := captureStdoutForCLITest(t, func() error {
-		return importCommand([]string{"make", "--json"})
-	})
-	if err != nil {
-		t.Fatalf("import make: %v\n%s", err, output)
-	}
-	var report repoImportReport
-	if decodeErr := json.Unmarshal([]byte(output), &report); decodeErr != nil {
-		t.Fatalf("decode import report: %v\n%s", decodeErr, output)
-	}
-	if !importReportHasCheck(report, "ci") || !importReportHasCheck(report, "lint") || !importReportHasCheck(report, "cli") {
-		t.Fatalf("import report = %+v, want ordinary Make verification candidates for ci, lint, and cli", report)
-	}
-	if importReportHasCheck(report, "bootstrap") {
-		t.Fatalf("import report = %+v, should not import non-verification bootstrap target", report)
-	}
-	if !importReportHasCommand(report, "make -C cli -f Makefile -- check") {
-		t.Fatalf("import report = %+v, want subdirectory Make command", report)
-	}
-}
-
-func TestImportGitHubActionsReportsJobCandidates(t *testing.T) {
-	repo := chdirCLITestRepo(t, "repo-import-github-actions")
-	writeRepoMapFixture(t, repo)
-	writeFileForRepoMapTest(t, filepath.Join(repo, ".github", "workflows", "deploy-api.yml"), `
-name: deploy api
-on: [push]
-jobs:
-  deploy-api:
-    runs-on: ubuntu-latest
-    steps:
-      - run: sudo -n --preserve-env=SS_DEPLOY_GIT_SHA /usr/local/sbin/readyci-api-deploy
-`)
-	writeFileForRepoMapTest(t, filepath.Join(repo, ".github", "workflows", "release-cli.yml"), `
-name: release cli
-on: [workflow_dispatch]
-jobs:
-  build-release:
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          set -euo pipefail
-          if [ -z "${READYCI_RELEASE_MINISIGN_KEY_BASE64:-}" ]; then
-            echo "release signing key is required"
-            exit 1
-          fi
-          cli/scripts/build-release-artifacts.sh
-  release-cli:
-    runs-on: ubuntu-latest
-    steps:
-      - run: gh release create "$READYCI_WORKFLOW_RELEASE_VERSION" dist/* --draft
-`)
-	writeFileForRepoMapTest(t, filepath.Join(repo, ".readyci.yml"), `
-project_id: airline
-checks:
-  ci:
-    command: make check-ci
-`)
-	output, err := captureStdoutForCLITest(t, func() error {
-		return importCommand([]string{"github-actions", "--json"})
-	})
-	if err != nil {
-		t.Fatalf("import github-actions: %v\n%s", err, output)
-	}
-	var report repoImportReport
-	if decodeErr := json.Unmarshal([]byte(output), &report); decodeErr != nil {
-		t.Fatalf("decode import report: %v\n%s", decodeErr, output)
-	}
-	if report.Source != "github-actions" || !importReportHasName(report, "check-ci") || !importReportHasName(report, "check-db") {
-		t.Fatalf("import report = %+v, want check-ci and check-db GitHub Actions candidates", report)
-	}
-	if importReportHasName(report, "deploy-api") || importReportHasName(report, "release-cli") {
-		t.Fatalf("import report = %+v, should not suggest jobs that only deploy or publish as checks", report)
-	}
-	// A build job is not dropped for being part of a release workflow.
-	if !importReportHasName(report, "build-release") {
-		t.Fatalf("import report = %+v, want the release build job listed", report)
-	}
-}
 
 func TestRepoMapParsesMultilineGitHubActionsMakeCommands(t *testing.T) {
 	repo := chdirCLITestRepo(t, "repo-map-gha-multiline-make")
@@ -427,7 +294,7 @@ checks:
 	}
 }
 
-func TestRepoMapResolvesStaticAndIgnoresDynamicGitHubActionsExpressions(t *testing.T) {
+func TestRepoMapIgnoresGitHubActionsExpressions(t *testing.T) {
 	repo := chdirCLITestRepo(t, "repo-map-gha-expressions")
 	writeFileForRepoMapTest(t, filepath.Join(repo, ".github", "workflows", "ci.yml"), `
 name: ci
@@ -460,9 +327,9 @@ checks:
 	}
 	report := buildRepoMapReport(context.Background(), repo, cfg, configPath)
 	if len(report.UndefinedChecks) != 0 {
-		t.Fatalf("undefined checks = %+v, want dynamic GitHub Actions check expression ignored", report.UndefinedChecks)
+		t.Fatalf("undefined checks = %+v, want no check from a command that holds an expression", report.UndefinedChecks)
 	}
-	if len(report.UndefinedMake) != 2 || report.UndefinedMake[0].Target != "check-ci" || report.UndefinedMake[1].Target != "cli:check" {
-		t.Fatalf("undefined make = %+v, want concrete matrix Make references and no dynamic provider references", report.UndefinedMake)
+	if len(report.UndefinedMake) != 0 {
+		t.Fatalf("undefined make = %+v, want no reference from a command that holds an expression", report.UndefinedMake)
 	}
 }

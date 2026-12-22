@@ -47,9 +47,6 @@ jobs:
       - run: make check-gpu
 `)
 	workflow := scanWorkflowFile(repo, workflowPath)
-	if workflow.Env["READYCI_PROJECT_ID"] != "readyci" {
-		t.Fatalf("env = %+v, want READYCI_PROJECT_ID", workflow.Env)
-	}
 	jobs := map[string]repoWorkflowJob{}
 	for _, job := range workflow.Jobs {
 		jobs[job.Name] = job
@@ -66,11 +63,8 @@ jobs:
 	if got := strings.Join(jobs["check-ci"].Commands, "\n"); got != "readyci check ci" {
 		t.Fatalf("check-ci commands = %q", got)
 	}
-	if len(jobs["check-ci"].Conditions) != 2 || !jobs["check-ci"].Conditions[0].Supported || jobs["check-ci"].Conditions[0].Translation != "when.event: push" || jobs["check-ci"].Conditions[1].Translation != "when.branch: release/*" {
-		t.Fatalf("check-ci conditions = %+v, want supported event and branch translations", jobs["check-ci"].Conditions)
-	}
-	if len(jobs["check-db"].Conditions) != 1 || jobs["check-db"].Conditions[0].Supported || jobs["check-db"].Conditions[0].Translation != "manual translation required" {
-		t.Fatalf("check-db conditions = %+v, want unsupported manual translation marker", jobs["check-db"].Conditions)
+	if steps := jobs["check-db"].RunSteps; len(steps) != 1 || steps[0].Line != 21 {
+		t.Fatalf("check-db run steps = %+v, want one block that starts on line 21", steps)
 	}
 	if got := strings.Join(jobs["check-db"].Commands, "\n---\n"); !strings.Contains(got, "readyci check db") {
 		t.Fatalf("check-db commands = %q, want block run", got)
@@ -591,42 +585,6 @@ func repoCheckReferencesContain(refs []repoCheckReference, check string) bool {
 	return false
 }
 
-func importReportHasCheck(report repoImportReport, check string) bool {
-	for _, candidate := range report.Candidates {
-		if candidate.Check == check {
-			return true
-		}
-	}
-	return false
-}
-
-func importReportHasCommand(report repoImportReport, command string) bool {
-	for _, candidate := range report.Candidates {
-		if candidate.Command == command {
-			return true
-		}
-	}
-	return false
-}
-
-func importReportHasName(report repoImportReport, name string) bool {
-	for _, candidate := range report.Candidates {
-		if candidate.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func importReportHasNameContaining(report repoImportReport, value string) bool {
-	for _, candidate := range report.Candidates {
-		if strings.Contains(candidate.Name, value) {
-			return true
-		}
-	}
-	return false
-}
-
 func TestMakeInvocationOptionsApplyToAllGoals(t *testing.T) {
 	for command, want := range map[string]string{
 		"make check -C app test":                    "app:check,app:test",
@@ -648,19 +606,10 @@ func TestMakeInvocationOptionsApplyToAllGoals(t *testing.T) {
 }
 
 func TestSetupMakeFileAndTargetSelection(t *testing.T) {
-	m := repoMakeMap{Files: []string{"app/Makefile", "app/a=b.mk"}, Targets: []repoMakeTarget{{Path: "app/a=b.mk", Name: "-test"}}}
 	for _, command := range []string{"make -C app -fa=b.mk -- -test", "make -C app --file=a=b.mk -- -test"} {
-		if issues := setupWorkflowMakeRequirements(m, []repoWorkflowRunStep{{Command: command}}); len(issues) > 0 {
-			t.Errorf("%q: %v", command, issues)
-		}
 		entries := setupOpaqueEntrypoints(t.TempDir(), []string{command})
 		if len(entries) != 1 || entries[0].Subject != "-test" || entries[0].Source != "app/a=b.mk" {
 			t.Errorf("%q: %+v", command, entries)
-		}
-	}
-	for _, command := range []string{"make -f '' check", "make -f file -f other check", "make check -C $dir", "make -C app -fa=b.mk -- -missing"} {
-		if issues := setupWorkflowMakeRequirements(m, []repoWorkflowRunStep{{Command: command}}); len(issues) == 0 {
-			t.Errorf("%q accepted", command)
 		}
 	}
 }

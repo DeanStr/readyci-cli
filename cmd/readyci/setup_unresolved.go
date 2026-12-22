@@ -15,15 +15,12 @@ import (
 // feedback establishes it.
 const (
 	setupUnresolvedRuntimeDeclarationNotApplied = "runtime_declaration_not_applied"
-	setupUnresolvedSequentialRuntime            = "sequential_runtime_selection"
 	setupUnresolvedRuntimeFamilyUnsupported     = "runtime_family_unsupported"
 	setupUnresolvedOpaqueEntrypoint             = "opaque_entrypoint"
 	setupUnresolvedDependencyPreparationUnknown = "dependency_preparation_unknown"
 	setupUnresolvedDependencyPlacement          = "dependency_placement_unconfirmed"
 	setupUnresolvedPackageConfigExcluded        = "package_config_excluded"
-	setupUnresolvedUpstreamJobNotFound          = "upstream_job_not_found"
 	setupUnresolvedTestScopeUndetermined        = "test_scope_undetermined"
-	setupUnresolvedImportedCommandReview        = "imported_command_review"
 )
 
 // setupUnresolvedItem is the single source of each setup review note: the
@@ -36,9 +33,6 @@ type setupUnresolvedItem struct {
 	Source   string `json:"source"`
 	Declared string `json:"declared,omitempty"`
 	Detail   string `json:"detail"`
-	// The requirement selected while merging repository declarations.
-	// Recomputed for each import preview, never read from saved configuration.
-	conflictsWith string
 }
 
 // Note is the human review note for the item.
@@ -48,8 +42,6 @@ func (item setupUnresolvedItem) Note() string {
 		return "Upload review: " + item.Detail
 	case setupUnresolvedDependencyPreparationUnknown, setupUnresolvedDependencyPlacement:
 		return "Preparation review: " + item.Detail
-	case setupUnresolvedUpstreamJobNotFound, setupUnresolvedImportedCommandReview:
-		return "Import review: " + item.Detail
 	case setupUnresolvedTestScopeUndetermined:
 		return "Scope review: " + item.Detail
 	}

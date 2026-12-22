@@ -399,7 +399,7 @@ func invocationSupportsStructuredOutput(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "run", "setup", "config", "plan", "import", "sync", "doctor", "usage", "feedback",
+	case "run", "setup", "config", "plan", "sync", "doctor", "usage", "feedback",
 		"affected", "groups", "runs", "verify", "sessions", "agent", "artifacts", "fixtures", "check", "admin":
 		return true
 	case "project":

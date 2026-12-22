@@ -31,7 +31,7 @@ func guidedSetup(options setupOptions, input io.Reader, output io.Writer, yes bo
 	if err := state.verify(); err != nil {
 		return err
 	}
-	if report.SelectionStatus == "configuration_required" || report.SelectionStatus == "available" {
+	if report.SelectionStatus == "configuration_required" {
 		return cliConfigError(report.SelectionReason, nil)
 	}
 	if report.AuthStatus == "missing" {
@@ -64,10 +64,9 @@ func guidedSetup(options setupOptions, input io.Reader, output io.Writer, yes bo
 		if report.ProposedConfig == "" || len(report.Checks) == 0 {
 			return cliConfigError("configuration required: define a test check in .readyci.yml before running setup", nil)
 		}
-		// Show the exact YAML up front for replacements, explicit imports and
-		// overrides. A first-time automatic proposal can be expanded in place.
+		// Show the exact YAML up front for replacements and overrides. A first-time automatic proposal can be expanded in place.
 		details := ""
-		if options.Force || options.ImportCandidate != "" || len(options.NetworkAllowlist) > 0 || len(options.RuntimePins) > 0 {
+		if options.Force || len(options.NetworkAllowlist) > 0 {
 			fmt.Fprintf(output, "\nConfiguration for project %s:\n%s\n", report.ProjectID, template)
 		} else {
 			details = template

@@ -9,6 +9,8 @@ import (
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 )
 
+const setupSveltePnpmIntegrityPin = "10.33.4+sha512.1c67b3b359b2d408119ba1ed289f34b8fc3c6873412bec6fd264fbdc82489e510fcbecb9ce9d22dae7f3b76269d8441046014bdca53b9979cd7a561ad631b800"
+
 func TestSetupRuntimeRequirementsFollowPackageDirectoryFlags(t *testing.T) {
 	for _, command := range []string{
 		"npm --prefix web test", "npm --prefix=web test", "npm test --prefix web",
@@ -139,8 +141,7 @@ func TestSetupRuntimeScopePreservesNestedStepEnvironment(t *testing.T) {
 	}
 	writeFileForRepoMapTest(t, filepath.Join(root, "go.mod"), "module example.com/root\ngo 1.25.0\n")
 	writeFileForRepoMapTest(t, filepath.Join(root, "web/go.mod"), "module example.com/web\ngo 1.27.0\n")
-	steps := importedWorkflowSteps([]repoWorkflowRunStep{{Command: "cd web && go test ./...", Env: map[string]string{"NPM_CONFIG_WORKSPACES": "true"}}})
-	command := setupRuntimeCommandWithEnvironment(steps[0].Command, steps[0].Env)
+	command := setupRuntimeCommandWithEnvironment("cd web && go test ./...", map[string]string{"NPM_CONFIG_WORKSPACES": "true"})
 	requirements, notes := setupDeclaredRuntimeRequirements(root, []string{command})
 	if len(notes) != 0 || preflightapi.RuntimeVersionSatisfies("1.25.0", requirements["go"]) || !preflightapi.RuntimeVersionSatisfies("1.27.0", requirements["go"]) {
 		t.Fatalf("environment projection changed another runtime's directory: requirements=%v error=%v", requirements, notes)
@@ -494,41 +495,6 @@ func TestSetupRuntimeDirectorySelectionRejectsUnknownOrUnconfinedPackages(t *tes
 			writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"engines":{"node":"24"}}`)
 			if requirements, notes := setupDeclaredRuntimeRequirements(root, []string{command}); len(notes) == 0 {
 				t.Fatalf("unknown package scope became a root runtime: %v", requirements)
-			}
-		})
-	}
-}
-
-func TestSetupImportedComponentRuntimeScope(t *testing.T) {
-	for _, selection := range []string{"prefix", "working-directory"} {
-		t.Run(selection, func(t *testing.T) {
-			root := t.TempDir()
-			writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"engines":{"node":"<24"}}`)
-			writeFileForRepoMapTest(t, filepath.Join(root, "web/package.json"), `{"scripts":{"test":"node --test"},"engines":{"node":">=24"}}`)
-			step := "      - run: npm --prefix web test\n"
-			if selection == "working-directory" {
-				step = "      - run: npm test\n        working-directory: web\n"
-			}
-			writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/test.yml"), "jobs:\n  unit:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: '24'\n"+step)
-			candidates := setupImportCandidates(root, "github-actions")
-			if len(candidates) != 1 {
-				t.Fatalf("candidates=%+v", candidates)
-			}
-			candidate, err := selectSetupImport(candidates[0].ID, candidates)
-			if err != nil {
-				t.Fatal(err)
-			}
-			template := setupImportedTemplateForRoot(root, setupOptions{Profile: "remote-ci"}, "component", *candidate)
-			if notes := setupTemplateRuntimeNotes(t, root, template); len(notes) != 0 {
-				t.Fatalf("valid component workflow produced runtime notes: %v\n%s", notes, template)
-			}
-			cfg, err := config.ParseProjectConfig([]byte(template), "component workflow")
-			if err != nil {
-				t.Fatal(err)
-			}
-			check := cfg.Checks["unit"]
-			if !preflightapi.RuntimeVersionSatisfies("24.18.0", check.RuntimeRequirements["node"]) || preflightapi.RuntimeVersionSatisfies("22.0.0", check.RuntimeRequirements["node"]) || len(check.Steps) != 1 || !strings.Contains(check.Steps[0].Command, "npm") {
-				t.Fatalf("component workflow runtime or command changed: %+v", check)
 			}
 		})
 	}

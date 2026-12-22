@@ -65,7 +65,8 @@ func inferProjectConfigProject(cwd, projectID string) (loadedReadyCIConfig, erro
 }
 
 // Carry scope warnings separately from the YAML: parsing a generated template
-// discards its comments, but execution must still report uncovered upstream jobs.
+// discards its comments, but execution must still report that workflow jobs are
+// outside the scope.
 func inferredProjectTemplateWithError(cwd, projectID string) (string, []string, error) {
 	root, err := inferenceRoot(cwd)
 	if err != nil {

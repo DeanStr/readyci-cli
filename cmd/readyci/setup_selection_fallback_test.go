@@ -19,7 +19,7 @@ func TestSetupSelectionKeepsFirstRunCheckForCommonWorkflowShapes(t *testing.T) {
 	} {
 		repo := setupSelectionTestRepo(t, map[string]string{".github/workflows/ci.yml": workflow})
 		report, err := proposeSetupConfig(repo, "fixture", setupOptions{Detect: true, Profile: "remote-ci"})
-		if err != nil || len(report.ImportCandidates) != 0 || report.ImportScope != nil {
+		if err != nil {
 			t.Fatalf("%+v %v", report, err)
 		}
 		template := report.ProposedConfig
@@ -48,12 +48,7 @@ func TestSetupWorkflowOnlyStopsBeforeLoginOrWrites(t *testing.T) {
 		t.Fatalf("unexpected write: %v", err)
 	}
 	report, err := buildSetupReport(options)
-	if err != nil || report.SelectionStatus != "configuration_required" || len(report.ImportCandidates) != 0 || report.Check != "" {
+	if err != nil || report.SelectionStatus != "configuration_required" || report.Check != "" {
 		t.Fatalf("missing root command: %+v %v", report, err)
-	}
-	options.ImportSource = "github-actions"
-	inventory, err := buildSetupReport(options)
-	if err != nil || len(inventory.ImportCandidates) != 1 || inventory.ProposedConfig != "" {
-		t.Fatalf("explicit inventory: %+v %v", inventory, err)
 	}
 }

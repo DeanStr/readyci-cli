@@ -1094,56 +1094,6 @@
                 }
               }
             },
-            "imported_from": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "candidate"
-              ],
-              "description": "Upstream job this check stands for, written by setup for an import or by hand for a translation. readyci setup compares the candidate's current runtime declarations with the check when previewing; execution ignores it.",
-              "properties": {
-                "candidate": {
-                  "type": "string",
-                  "minLength": 1,
-                  "description": "List candidate IDs with readyci setup --preview --import github-actions --json or readyci setup --preview --import make --json. Preview leaves the existing configuration unchanged.",
-                  "allOf": [
-                    {
-                      "pattern": "\\S"
-                    },
-                    {
-                      "not": {
-                        "pattern": "[\\x00-\\x1F\\x7F-\\x9F]"
-                      }
-                    }
-                  ]
-                },
-                "runtime_pins": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "description": "Numeric runtime choices given with readyci setup --candidate ID --runtime for this import.",
-                  "properties": {
-                    "go": {
-                      "$ref": "#/$defs/setupRuntimePin"
-                    },
-                    "node": {
-                      "$ref": "#/$defs/setupRuntimePin"
-                    },
-                    "pnpm": {
-                      "$ref": "#/$defs/setupRuntimePin"
-                    },
-                    "java": {
-                      "$ref": "#/$defs/setupRuntimePin"
-                    },
-                    "ruby": {
-                      "$ref": "#/$defs/setupRuntimePin"
-                    },
-                    "python": {
-                      "$ref": "#/$defs/setupRuntimePin"
-                    }
-                  }
-                }
-              }
-            },
             "environment_requirements": {
               "$ref": "#/$defs/environmentRequirements"
             }

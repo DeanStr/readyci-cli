@@ -18,7 +18,6 @@ const (
 	ScopeService       FieldScope = "service"
 	ScopeServiceHealth FieldScope = "service.health"
 	ScopeCheck         FieldScope = "check"
-	ScopeImportedFrom  FieldScope = "check.imported_from"
 	ScopeStep          FieldScope = "step"
 	ScopeMatrix        FieldScope = "matrix"
 	ScopeWhen          FieldScope = "when"
@@ -139,10 +138,6 @@ func ConfigFieldMetadata() []ConfigField {
 		field(ScopeCheck, "keep_failed", "checks.<name>.keep_failed", "Retain failed workspaces/artifacts for inspection.", "false"),
 		field(ScopeCheck, "artifact_paths", "checks.<name>.artifact_paths", "Check-level artifact path globs.", ""),
 		field(ScopeCheck, "outputs", "checks.<name>.outputs", "Check outputs that Ready CI should preserve for review.", ""),
-		field(ScopeCheck, "imported_from", "checks.<name>.imported_from", "Upstream job this check stands for, written by setup for an import or by hand for a translation; setup previews compare the job's current runtime declarations with the check and execution ignores it.", ""),
-
-		field(ScopeImportedFrom, "candidate", "checks.<name>.imported_from.candidate", "List candidate IDs with readyci setup --preview --import github-actions --json or readyci setup --preview --import make --json. Preview leaves the existing configuration unchanged.", ""),
-		field(ScopeImportedFrom, "runtime_pins", "checks.<name>.imported_from.runtime_pins", "Numeric runtime choices given with setup --runtime for this import.", ""),
 
 		field(ScopeStep, "name", "checks.<name>.steps[].name", "Step name.", ""),
 		field(ScopeStep, "command", "checks.<name>.steps[].command", "Step command.", ""),

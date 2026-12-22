@@ -29,7 +29,7 @@ func TestSetupSelectionDoesNotInventMakeCommand(t *testing.T) {
 	}
 }
 
-func TestSetupSelectionLeavesNestedMakeTargetForExplicitImport(t *testing.T) {
+func TestSetupSelectionLeavesNestedMakeTargetUnselected(t *testing.T) {
 	repo := t.TempDir()
 	path := "src/native/external/zstd/Makefile"
 	writeFileForRepoMapTest(t, filepath.Join(repo, filepath.FromSlash(path)), "check:\n\t./test-zstd\n")
@@ -40,11 +40,6 @@ func TestSetupSelectionLeavesNestedMakeTargetForExplicitImport(t *testing.T) {
 	}
 	if len(cfg.Checks) != 0 {
 		t.Fatalf("component target became a repository default: %+v", cfg.Checks)
-	}
-	candidates := setupImportCandidates(repo, "make")
-	if len(candidates) != 1 || candidates[0].ID != "make:"+path+":check" ||
-		!strings.Contains(candidates[0].Command, "make -C src/native/external/zstd -f Makefile -- check") {
-		t.Fatalf("explicit component import lost its source scope: %+v", candidates)
 	}
 }
 
@@ -119,35 +114,6 @@ func TestSetupSelectionDoesNotEvaluateMakeDuringDetection(t *testing.T) {
 	}
 }
 
-func TestSetupExplicitImportPreservesConcreteUpstreamTestJob(t *testing.T) {
-	repo := t.TempDir()
-	writeFileForRepoMapTest(t, filepath.Join(repo, "go.mod"), "module example.test/fixture\n")
-	writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: go mod download\n      - run: go test -race -tags=integration ./...\n        shell: bash\n")
-	template, err := explicitTestTemplate(repo, "github-actions:.github/workflows/ci.yml:tests")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.ParseProjectConfig([]byte(template), "detected")
-	if err != nil {
-		t.Fatal(err)
-	}
-	check := cfg.Checks["tests"]
-	if len(cfg.Checks) != 1 || check.Command != "" || len(check.Steps) != 2 {
-		t.Fatalf("upstream test job lost its command or preparation: %+v", cfg.Checks)
-	}
-	if check.Steps[0].Command != "bash -e -c 'go mod download'" || check.Steps[1].Command != "bash --noprofile --norc -eo pipefail -c 'go test -race -tags=integration ./...'" {
-		t.Fatalf("upstream commands, order, or shell semantics changed: %+v", check.Steps)
-	}
-	for _, step := range check.Steps {
-		if len(step.Env) != 1 || step.Env["CI"] != "true" || step.Always {
-			t.Fatalf("upstream step environment or failure behavior changed: %+v", step)
-		}
-	}
-	if !strings.Contains(template, "github-actions:.github/workflows/ci.yml:tests") {
-		t.Fatal("selected command lost its source provenance")
-	}
-}
-
 func TestSetupSelectionFailsBeforeWritingUnknownProject(t *testing.T) {
 	chdirCLITestRepo(t, "unknown-project")
 	t.Setenv("READYCI_CONFIG_DIR", t.TempDir())
@@ -158,61 +124,5 @@ func TestSetupSelectionFailsBeforeWritingUnknownProject(t *testing.T) {
 	}
 	if _, err := os.Stat(".readyci.yml"); !os.IsNotExist(err) {
 		t.Fatalf("unsupported selection wrote a configuration: %v", err)
-	}
-}
-
-func TestSetupSelectionRejectsMissingAndConditionalMakeRules(t *testing.T) {
-	for _, tc := range []struct {
-		name, makefile, command string
-		blocked                 bool
-	}{
-		{"missing target", "all:\n\tgo build ./...\n", "make test", true},
-		{"nested target cannot satisfy root", "test:\n\tgo test ./...\n", "make test", true},
-		{"conditional gmake target", "ifdef ENABLE_TESTS\ntest:\n\tgo test ./...\nendif\n", "gmake test", true},
-		{"declared gmake target", "test:\n\tgo test ./...\n", "gmake test", false},
-		{"conditional target", "ifdef ENABLE_TESTS\ntest:\n\tgo test ./...\nendif\n", "make test", true},
-		{"variable body", "define GENERATED\ntest:\n\tgo test ./...\nendef\n", "make test", true},
-		{"declared target", "test:\n\tgo test ./...\n", "make test", false},
-		{"exact selected file", "test:\n\tgo test ./...\n", "make -f Makefile test", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := t.TempDir()
-			file := "Makefile"
-			if tc.name == "nested target cannot satisfy root" {
-				file = "sub/Makefile"
-			}
-			writeFileForRepoMapTest(t, filepath.Join(repo, file), tc.makefile)
-			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "+tc.command+"\n")
-			candidates := setupImportCandidates(repo, "github-actions")
-			if len(candidates) != 1 {
-				t.Fatalf("candidates=%+v", candidates)
-			}
-			if (len(candidates[0].Unsupported) > 0) != tc.blocked {
-				t.Fatalf("Make target validation: %+v", candidates[0])
-			}
-		})
-	}
-}
-
-func TestSetupSelectionRejectsDroppedWorkflowSemantics(t *testing.T) {
-	for _, tc := range []struct{ name, job, step, action string }{
-		{"job failure handling", "    continue-on-error: true\n", "", ""},
-		{"dynamic job deadline", "    timeout-minutes: ${{ vars.TIMEOUT }}\n", "", ""},
-		{"invalid job deadline", "    timeout-minutes: 0\n", "", ""},
-		{"dynamic step deadline", "", "        timeout-minutes: ${{ vars.TIMEOUT }}\n", ""},
-		{"invalid step deadline", "", "        timeout-minutes: -1\n", ""},
-		{"absolute directory", "", "        working-directory: /outside\n", ""},
-		{"traversing directory", "", "        working-directory: ../outside\n", ""},
-		{"toolchain architecture", "", "", "      - uses: actions/setup-go@v5\n        with:\n          architecture: arm64\n"},
-		{"required cache", "", "", "      - uses: actions/cache@v4\n        with:\n          fail-on-cache-miss: true\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := t.TempDir()
-			writeFileForRepoMapTest(t, filepath.Join(repo, ".github/workflows/ci.yml"), "jobs:\n  test:\n    runs-on: ubuntu-latest\n"+tc.job+"    steps:\n"+tc.action+"      - run: go test ./...\n"+tc.step)
-			candidates := setupImportCandidates(repo, "github-actions")
-			if len(candidates) != 1 || len(candidates[0].Unsupported) == 0 {
-				t.Fatalf("untranslated requirement accepted: %+v", candidates)
-			}
-		})
 	}
 }

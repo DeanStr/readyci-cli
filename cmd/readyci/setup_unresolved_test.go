@@ -17,7 +17,6 @@ import (
 type setupUnresolvedShape struct {
 	name     string
 	files    map[string]string
-	args     []string
 	check    string
 	kinds    []string
 	subjects []string
@@ -35,19 +34,6 @@ var setupUnresolvedShapes = []setupUnresolvedShape{
 		check: "ci", kinds: []string{setupUnresolvedOpaqueEntrypoint}, subjects: []string{"check"},
 	},
 	{
-		// Java is a supported runtime family; the image's JDK is required.
-		name:  "Maven workflow",
-		args:  []string{"--candidate", setupSavedImportCandidate},
-		files: map[string]string{"pom.xml": "<project/>\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: mvn -B test\n")},
-		check: "test",
-	},
-	{
-		name:  "Ruby workflow with a version file",
-		files: map[string]string{"Gemfile": "source 'https://rubygems.org'\n", ".ruby-version": "jruby-9.4.0.0\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: bundle exec rake test\n")},
-		args:  []string{"--candidate", "github-actions:.github/workflows/ci.yml:test"},
-		check: "test", kinds: []string{setupUnresolvedRuntimeDeclarationNotApplied}, subjects: []string{"ruby"}, declared: "jruby-9.4.0.0",
-	},
-	{
 		name:  "stable Rust channel",
 		files: map[string]string{"rust-toolchain.toml": "[toolchain]\nchannel = \"stable\"\n", "Cargo.toml": "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n", "src/main.rs": "fn main() {}\n"},
 		check: "rust", kinds: []string{setupUnresolvedRuntimeDeclarationNotApplied}, subjects: []string{"rust"}, declared: "stable",
@@ -58,27 +44,9 @@ var setupUnresolvedShapes = []setupUnresolvedShape{
 		check: "node", kinds: []string{setupUnresolvedRuntimeDeclarationNotApplied}, subjects: []string{"node"}, declared: "lts/*",
 	},
 	{
-		name:  "setup-node lts/* workflow",
-		args:  []string{"--candidate", setupSavedImportCandidate},
-		files: map[string]string{"package.json": setupAdvisoryNodeTest, "package-lock.json": "{}\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - uses: actions/setup-node@v4\n        with:\n          node-version: lts/*\n      - run: npm ci\n      - run: npm test\n")},
-		check: "test", kinds: []string{setupUnresolvedRuntimeDeclarationNotApplied}, subjects: []string{"node"}, declared: "lts/*",
-	},
-	{
-		name:  "Python workflow without dependency installation",
-		args:  []string{"--candidate", setupSavedImportCandidate},
-		files: map[string]string{"pyproject.toml": "[project]\nname = \"fixture\"\nversion = \"0\"\nrequires-python = \"~=3.9\"\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: python -m pytest\n")},
-		check: "test", kinds: []string{setupUnresolvedDependencyPreparationUnknown, setupUnresolvedRuntimeDeclarationNotApplied}, subjects: []string{"python"}, declared: "~=3.9",
-	},
-	{
 		name:  "Python tests behind a Makefile",
 		files: map[string]string{"Makefile": "test:\n\tpython -m pytest\n", "requirements-dev.txt": "pytest\n"},
 		check: "test", kinds: []string{setupUnresolvedOpaqueEntrypoint}, subjects: []string{"test"},
-	},
-	{
-		name:  "repository test script",
-		files: map[string]string{"scripts/test.sh": "#!/bin/sh\nexit 0\n", ".github/workflows/ci.yml": setupAdvisoryWorkflow("      - run: ./scripts/test.sh\n")},
-		args:  []string{"--candidate", "github-actions:.github/workflows/ci.yml:test"},
-		check: "test", kinds: []string{setupUnresolvedOpaqueEntrypoint}, subjects: []string{"scripts/test.sh"},
 	},
 	{
 		name:  "plain Go module",
@@ -133,16 +101,6 @@ func checkSetupUnresolvedShape(t *testing.T, shape setupUnresolvedShape, report 
 	if setupWarningsRepeatUnresolvedNotes(environment) {
 		t.Fatalf("environment warnings repeat unresolved notes: %v", environment.Warnings)
 	}
-	if report.ImportScope != nil {
-		candidate := report.ImportScope.Selected
-		for _, note := range append(append([]string(nil), candidate.RuntimeNotes...), candidate.Requirements...) {
-			for _, item := range candidate.Unresolved {
-				if note == item.Note() {
-					t.Fatalf("candidate %s repeats unresolved note %q", candidate.ID, note)
-				}
-			}
-		}
-	}
 	for _, item := range environment.Unresolved {
 		if item.Check != shape.check || item.Source == "" || item.Detail == "" || !containsString(shape.subjects, item.Subject) {
 			t.Fatalf("unresolved item lacks its check, subject, source or detail: %+v", item)
@@ -177,18 +135,11 @@ func TestSetupPreviewListsUnresolvedItemsForEachRepositoryShape(t *testing.T) {
 	for _, shape := range setupUnresolvedShapes {
 		t.Run(shape.name, func(t *testing.T) {
 			writeSetupUnresolvedShape(t, shape)
-			report := setupUnresolvedPreview(t, append([]string{"--api-url", "http://127.0.0.1:9"}, shape.args...)...)
+			report := setupUnresolvedPreview(t, "--api-url", "http://127.0.0.1:9")
 			checkSetupUnresolvedShape(t, shape, report)
 			// Without a capability preflight nothing is ready.
 			if report.Environment.Status != "review_required" || report.Environment.RuntimeStatus != "not_checked" {
 				t.Fatalf("offline preview claimed environment state: %+v", report.Environment)
-			}
-			// The selected candidate carries the same items as the environment.
-			if report.ImportScope != nil {
-				candidate := setupUnresolvedForCheck(report.ImportScope.Selected.Unresolved, shape.check)
-				if !reflect.DeepEqual(mergeSetupUnresolved(candidate, report.Environment.Unresolved), mergeSetupUnresolved(report.Environment.Unresolved)) {
-					t.Fatalf("candidate items %+v are not in the environment %+v", candidate, report.Environment.Unresolved)
-				}
 			}
 		})
 	}
@@ -202,7 +153,7 @@ func TestSetupAuthenticatedPreviewIsReadyOnlyWithoutUnresolvedItems(t *testing.T
 		t.Run(shape.name, func(t *testing.T) {
 			writeSetupUnresolvedShape(t, shape)
 			server := setupAdvisoryCapabilityServer(t)
-			report := setupUnresolvedPreview(t, append([]string{"--api-url", server.URL, "--token", "pfl_unresolved_fixture"}, shape.args...)...)
+			report := setupUnresolvedPreview(t, "--api-url", server.URL, "--token", "pfl_unresolved_fixture")
 			checkSetupUnresolvedShape(t, shape, report)
 			environment := report.Environment
 			wantStatus := "ready"
@@ -281,7 +232,7 @@ func TestSetupPreviewTextStatesMilestones(t *testing.T) {
 		want          string
 	}{
 		{name: "compatible runner with unresolved item", shape: setupUnresolvedShapes[0], authenticated: true, want: "readiness: Configuration generated. Runner compatible. Review unresolved items. Confirm test execution in the run output."},
-		{name: "offline with unresolved items", shape: setupUnresolvedShapes[6], want: "readiness: Configuration generated. Runner compatibility unchecked. Review unresolved items. Confirm test execution in the run output."},
+		{name: "offline with unresolved items", shape: setupUnresolvedShapes[2], want: "readiness: Configuration generated. Runner compatibility unchecked. Review unresolved items. Confirm test execution in the run output."},
 		{name: "compatible runner without unresolved items", shape: setupUnresolvedShapes[len(setupUnresolvedShapes)-1], authenticated: true, want: "readiness: Configuration generated. Runner compatible. Confirm test execution in the run output."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -291,7 +242,7 @@ func TestSetupPreviewTextStatesMilestones(t *testing.T) {
 				server := setupAdvisoryCapabilityServer(t)
 				args = []string{"--preview", "--api-url", server.URL, "--token", "pfl_unresolved_fixture"}
 			}
-			output, err := captureStdoutForCLITest(t, func() error { return setupCommand(append(args, tc.shape.args...)) })
+			output, err := captureStdoutForCLITest(t, func() error { return setupCommand(args) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -301,7 +252,7 @@ func TestSetupPreviewTextStatesMilestones(t *testing.T) {
 			if len(tc.shape.kinds) > 0 && !strings.Contains(output, "  unresolved ("+tc.shape.kinds[0]+"): ") {
 				t.Fatalf("preview does not list unresolved items:\n%s", output)
 			}
-			// Each item prints once, although the selected candidate carries it too.
+			// Each item prints once.
 			if got := strings.Count(output, "  unresolved ("); got != len(tc.shape.kinds) || strings.Contains(output, "review: Runtime review:") || strings.Contains(output, "review: Preparation review:") {
 				t.Fatalf("preview printed %d unresolved lines or repeated a note, want %d:\n%s", got, len(tc.shape.kinds), output)
 			}

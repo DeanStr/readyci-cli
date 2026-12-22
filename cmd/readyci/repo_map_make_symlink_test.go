@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -16,24 +15,24 @@ func TestRepoMapMakeInternalSymlinkPreservesLogicalEntrypoint(t *testing.T) {
 	}
 	marker := filepath.Join(repo, "must-not-execute")
 	writeFileForRepoMapTest(t, filepath.Join(repo, "build", "root", "Makefile"), "$(shell touch "+marker+")\nifeq ($(PRINT_HELP),y)\ntest:\n\t@echo help\nelse\ntest:\n\thack/make-rules/test.sh $(WHAT) $(TESTS)\nendif\n")
-	candidates := inferRepoImportCandidates(repoMapReport{Make: scanRepoMake(repo)})
+	targets := scanRepoMake(repo).Targets
 	var logical, canonical bool
-	for _, candidate := range candidates {
-		switch candidate.ID {
-		case "make:Makefile:test":
+	for _, target := range targets {
+		if target.Name != "test" {
+			continue
+		}
+		switch target.Path {
+		case "Makefile":
 			logical = true
-			if candidate.Command != "make -f Makefile -- test" || len(candidate.WorkingDirectories) != 1 || candidate.WorkingDirectories[0] != "" {
-				t.Fatalf("logical root candidate changed working directory: %+v", candidate)
+			if !target.Conditional {
+				t.Fatalf("conditional declaration was lost: %+v", target)
 			}
-			if len(candidate.Unsupported) == 0 || !strings.Contains(candidate.Unsupported[0], "conditionally") {
-				t.Fatalf("conditional review was lost: %+v", candidate)
-			}
-		case "make:build/root/Makefile:test":
+		case "build/root/Makefile":
 			canonical = true
 		}
 	}
 	if !logical || !canonical {
-		t.Fatalf("logical and canonical entrypoints should both remain explicit candidates: logical=%t canonical=%t candidates=%+v", logical, canonical, candidates)
+		t.Fatalf("logical and canonical entrypoints should both be listed: logical=%t canonical=%t targets=%+v", logical, canonical, targets)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("discovery must not execute Make expressions: %v", err)
@@ -99,11 +98,11 @@ func TestRepoMapMakeSymlinkContainment(t *testing.T) {
 				}
 			}
 			got := false
-			for _, candidate := range inferRepoImportCandidates(repoMapReport{Make: scanRepoMake(repo)}) {
-				got = got || candidate.ID == "make:Makefile:test"
+			for _, target := range scanRepoMake(repo).Targets {
+				got = got || target.Path == "Makefile" && target.Name == "test"
 			}
 			if got != test.want {
-				t.Fatalf("logical Makefile candidate = %t, want %t", got, test.want)
+				t.Fatalf("logical Makefile target = %t, want %t", got, test.want)
 			}
 		})
 	}

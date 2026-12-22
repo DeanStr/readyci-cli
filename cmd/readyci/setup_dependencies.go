@@ -172,7 +172,9 @@ func setupPipRequirements(commands []string) []string {
 }
 
 // A passing run can cover a different suite if plugins from a second job
-// are installed. Flag only combinations seen across rows but never together.
+// are installed. Flag only combinations seen across jobs but never together.
+// Workflows are read as written, so a matrix job counts as one job and a
+// requirement that comes from a matrix value is not seen.
 func setupPythonJobReview(root, command string, preparation []string) []setupUnresolvedItem {
 	test := strings.TrimSpace(command)
 	if test == "" || !slices.ContainsFunc(preparation, func(s string) bool { return strings.Contains(s, "pip") }) {
@@ -188,7 +190,7 @@ func setupPythonJobReview(root, command string, preparation []string) []setupUnr
 	var seen []string
 	for _, workflow := range scanRepoGitHubActions(root).Workflows {
 		for _, job := range workflow.Jobs {
-			if job.changeJobOrder == 0 || !slices.Contains(job.Commands, test) {
+			if !job.runsOnChange || !slices.Contains(job.Commands, test) {
 				continue
 			}
 			have := setupPipRequirements(job.Commands)
@@ -207,7 +209,7 @@ func setupPythonJobReview(root, command string, preparation []string) []setupUnr
 	if len(seen) != len(wanted) {
 		return nil
 	}
-	return []setupUnresolvedItem{{Kind: setupUnresolvedDependencyPreparationUnknown, Subject: "python", Source: ".github/workflows", Detail: "The pip requirements " + strings.Join(wanted, ", ") + " appear in separate upstream jobs or matrix rows. No inspected row uses all of them with this command. Preserve the Python version, dependencies and tests from one row."}}
+	return []setupUnresolvedItem{{Kind: setupUnresolvedDependencyPreparationUnknown, Subject: "python", Source: ".github/workflows", Detail: "The pip requirements " + strings.Join(wanted, ", ") + " appear in separate upstream jobs. No inspected job uses all of them with this command. Preserve the Python version, dependencies and tests from one job."}}
 }
 
 func setupGitVersionWarning(root string) string {
@@ -316,8 +318,8 @@ func setupExecutorArgs(manager string, args []shellWord) []shellWord {
 	return nil
 }
 
-// Imported workflow steps use literal bash -c wrappers to preserve their shell
-// semantics. Inspect their literal payloads as source, never execute them.
+// A step can wrap its commands in a literal bash -c to choose its shell.
+// Inspect such literal payloads as source, never execute them.
 // Inspect a command and its literal shell payloads once per script. Runtime,
 // package and scope review share the same calls and environment names.
 type setupShell struct {

@@ -621,7 +621,7 @@ func NormalizeSetupRuntimeRequirement(runtime, value string) (string, error) {
 			return "", fmt.Errorf("runtime ruby requires a numeric version or series")
 		}
 		// Ruby only accepts pins. Apply the same numeric bounds as other
-		// setup actions before accepting the value for a saved import.
+		// setup actions.
 		fallthrough
 	case "node", "go", "python", "java", "pnpm":
 		normalized, err := normalizeSemverRuntimeRequirement(runtime, runtime, value)
@@ -635,16 +635,6 @@ func NormalizeSetupRuntimeRequirement(runtime, value string) (string, error) {
 }
 
 var setupRuntimePinPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){0,2}$`)
-
-// NormalizeSetupRuntimePin validates an explicit runtime choice for an
-// imported workflow (setup --runtime, saved as imported_from.runtime_pins): a
-// numeric version or series for a runtime whose setup action setup inspects.
-func NormalizeSetupRuntimePin(runtime, version string) (string, error) {
-	if !setupRuntimePinPattern.MatchString(version) {
-		return "", fmt.Errorf("runtime %s pin %q is not a numeric version or series, such as 24 or 3.12", runtime, version)
-	}
-	return NormalizeSetupRuntimeRequirement(runtime, version)
-}
 
 func normalizeSemverRuntimeRequirement(runtime, label, value string) (string, error) {
 	if strings.Contains(value, ",") {

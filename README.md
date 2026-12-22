@@ -36,7 +36,7 @@ runtime, installation steps and required services.
 
 **For interactive setup**, run `readyci setup` in your checkout. Review the
 commands, save the file, then confirm the upload. Setup can suggest root
-Make, Go, Rust or Node.js checks. Workflow imports are optional.
+Make, Go, Rust or Node.js checks. It does not translate workflow jobs.
 
 A Go module without external dependencies can use this check.
 
@@ -340,83 +340,29 @@ check's dependency preparation. Use `--check NAME` to select a check explicitly.
 
 `readyci verify`, `readyci sessions get/watch/cancel/retry/rerun`, `readyci agent plan/explain`, `readyci agent artifacts plan/apply`, `readyci runs logs/artifacts`, and `readyci artifacts download` are the agent-friendly surface for a scoped API token. They avoid admin-only endpoints for normal project workflows, so coding agents can submit a sealed verification session, reconnect to it, read structured failure diagnostics, preview generated artifact handoff, and download artifacts without receiving operator credentials. JSON reports follow `schema/readyci.verification.v0alpha1.schema.json` and include snapshot, plan, coverage, node, attempt, verdict, and repair-oriented fields.
 
-Setup imports preserve each GitHub Actions step's effective shell settings:
-an unspecified shell uses `bash -e`, while explicit `bash` also enables
-`pipefail`. Literal workflow, job, and step environments retain their precedence
-and each run step has an independent shell. Declared positive integer job and
-step `timeout-minutes` become Ready CI deadlines. If the job declares no timeout,
-the generated Ready CI check retains the 20-minute setup default; it does not
-inherit GitHub's provider default. Runtime cache and network suggestions use manifests in the root and
-selected working directories, plus recognized setup actions. Review the proposed
-allowlist; `--profile strict` keeps network access disabled. Ready CI reconstructs
-Git metadata from a synthetic baseline without original history or tags, so
-checkout depths other than a literal `1` require manual translation.
+Runtime cache and network suggestions use manifests in the root and in the
+directories the selected command works in. Review the proposed allowlist;
+`--profile strict` keeps network access disabled. Ready CI reconstructs
+Git metadata from a synthetic baseline without original history or tags.
 For builds that only need a version, enable `sync.git_describe: true` on
 the check. In a complete checkout with tags, preview `sync.git.describe`
 with `readyci check --dry-run --json NAME`. Read the snapshot-bound result
-from `.git/readyci/git-describe` in the build. The CLI never fetches history. Checkout
-`persist-credentials: false` is supported; checkout credentials are not imported.
+from `.git/readyci/git-describe` in the build. The CLI never fetches history.
 
-Plain `readyci setup` inspects root entrypoints only: root Make targets, Go
-and Rust manifests and Node.js test scripts. It never imports a GitHub Actions
-job by itself. When the repository has workflows, the proposal says that their
-jobs are outside it. With no supported root entrypoint, setup reports
-`configuration_required`. Write the check directly or choose a job from the
-inventory. Running `readyci check` without a configuration never selects a
-workflow either.
-
-To choose a workflow or nested Make command yourself, list options and select one ID.
-
-```bash
-readyci setup --preview --import github-actions --json
-readyci setup --preview --import make --json
-readyci setup --candidate ID
-```
-
-The inventory annotates jobs and does not hide a test job for what one of its
-steps does. Setup recognizes a short list of literal publish commands, such as
-`npm publish`, `cargo publish` and `gh release create`. A step whose only
-command is one of them is left out of the imported command and named in the
-candidate's `requirements`. A step that runs one together with other commands
-is not translated: the job stays listed, and `--candidate` refuses it and says
-to write the check by hand without the publishing command. The same holds for
-one Gradle or Rake command that names a publishing task beside other tasks,
-such as `./gradlew check publish`, and for Maven's `deploy` phase, which runs
-the tests before it publishes. A publish subcommand counts only directly after
-its tool. When options come first, as in `pnpm -r publish` or
-`npm --access public publish`, setup cannot tell an option's value from the
-subcommand, so that step is refused too instead of being left out. Words after
-`--` are arguments of the script and are not read. Every other step
-is imported as written, including publish commands setup does not recognize.
-When the job can publish, the candidate carries an `imported_command_review`
-item that asks you to read the imported command and remove such steps. A job
-can publish when the `permissions` that apply to it (its own, or the
-workflow's when it sets none) grant write on `contents`, `packages` or
-`id-token`, or when it references a secret other than `GITHUB_TOKEN`. Imported
-checks run without the upstream job's secrets.
-
-A step that pipes without `pipefail`, redirects output to a file, hands a
-script to another shell with `-c`, or runs `sudo` or another privileged
-command is also carried as written with an `imported_command_review` item, so
-its preview is `review_required`. Setup does not read a script given to
-`bash -c` or `sh -c`. Only a
-`set -o pipefail` that always runs protects a pipeline: one written as its own
-top-level command, not inside a subshell, a condition or a function. Setup
-reads these items from the check's own commands, so a saved check reports
-them for as long as it runs the command, whatever the workflow does later.
-Protecting or removing the command answers the item. The item about a job that
-can publish describes the import and goes away once you edit the check. A job whose every run step publishes has nothing to import and cannot
-be selected. Inspecting candidates writes nothing and works beside an existing
-configuration. Saving a candidate over that configuration requires `--force`.
-
-The preview for a selected command includes `import_scope`. Saved checks
-record `imported_from` and list omitted jobs in comments. A hand-written
-check can set `imported_from.candidate` to compare current job runtime
-requirements. A missing job produces `upstream_job_not_found`.
+`readyci setup` inspects root entrypoints only: root Make targets, Go
+and Rust manifests and Node.js test scripts. It never chooses or translates a
+GitHub Actions job. When the repository has workflows, the proposal says that
+their jobs are outside it. With no supported root entrypoint, setup reports
+`configuration_required`. Write the check in `.readyci.yml` with the job's
+command, runtime and preparation, then review it with
+`readyci setup --preview --json --check NAME`. Running `readyci check` without
+a configuration never selects a workflow either. `readyci plan --repo-map`
+lists the run commands of each workflow job as written, without evaluating
+expressions or expanding a matrix.
 
 The inferred allowlist covers recognized dependency and runtime download
 destinations. It does not establish which external endpoints the tests need.
-Use `readyci setup --print --candidate ID --network-allowlist HOSTS` to review a
+Use `readyci setup --print --network-allowlist HOSTS` to review a
 complete replacement policy, then pass the same comma-separated hosts to
 `--preview --json` or `--write-config`. The override applies to preparation and
 all steps of each generated check and remains subject to server policy; it
@@ -428,49 +374,9 @@ before writes. Existing configuration requires `--force` regeneration; for a
 single existing run, use `readyci check --network-mode allowlist
 --network-allowlist HOSTS`.
 
-Static scalar matrices expose at most 64 concrete variants per job, including
-unsupported operating systems. Select the exact Ubuntu variant to import;
-Windows and macOS siblings remain visible as omitted scope. Cartesian axes with
-literal exclusions, include-only matrices, and combined axis/include overlays
-are supported. Exclusions apply before includes. Includes add fields to
-compatible original combinations, may replace fields added by earlier includes,
-and append independent combinations when original axis values conflict. Quote
-version strings to preserve their spelling. Object-valued axes, dynamic
-expressions, include-only matrices with exclusions, and ambiguous or duplicate
-rows require explicit configuration.
-
-Within an explicitly selected job or matrix variant, setup resolves a bounded
-static expression subset: scalar `matrix` values, the effective `env` scope,
-literal-runner `runner.os`, single-quoted strings, numeric/boolean/null literals,
-`!`, `==`, `!=`, `&&`, `||`, parentheses, and scalar `format()` substitutions.
-Only the reviewed x64 `ubuntu-latest`, `ubuntu-22.04`, and `ubuntu-24.04`
-runner labels can produce runnable imported checks; ARM, self-hosted, and custom
-labels remain blocked. Matrix booleans and numbers retain their types; the strings `'false'` and `'0'`
-remain truthy. Missing matrix fields evaluate to an empty string. Field-specific
-GitHub context restrictions still apply. Step environments override enclosing
-values for that step; expressions are evaluated once without shell expansion.
-Missing environment values remain unknown. After a command or action could
-export variables, expressions cannot assume workflow/job environment values
-remain static; use explicit current-step values or translate that scope manually.
-Known-false steps are listed as conditional omissions in the preview and
-generated configuration. A false job or a job with no remaining steps stays
-blocked. Provider contexts, secrets, status functions, outputs, dynamic matrices,
-and unsupported functions still require explicit translation. This does not
-import dependent jobs, provider caches, or an entire upstream workflow.
-
-Provider contexts, secrets, job dependencies, services, conditions,
-failure-handling overrides, and unsupported actions remain explicit blockers.
-Runtime versions must be supported by the selected runner or its approved
-providers; translating a matrix does not install arbitrary toolchains or grant
-network access.
-
 Runtime declarations are advisory. Setup seals supported numeric declarations
-from workflow setup actions and repository files, including when
-`check-latest: true` is set. It retains the numeric constraint and reports that
-latest-release freshness is not guaranteed; it selects a matching installed
-toolchain or approved provider archive without remote release resolution.
-It does not resolve moving or named selectors such as `node-version: lts/*`
-or an action's implicit default, and it does not emit unsupported families (.NET,
+from repository files. It does not resolve moving or named selectors such as
+`lts/*` in `.nvmrc`, and it does not emit unsupported families (.NET,
 Bun), unsupported syntax, unmatched pnpm integrity pins or conflicting
 declarations. Each skipped declaration becomes a `Runtime review:` comment in
 the generated configuration and an `environment.unresolved` item in
@@ -482,32 +388,19 @@ and test feedback from the intended command in the intended environment. Static
 inspection and the capability preflight establish only the first two. The
 preview's `environment.unresolved` list names what remains unconfirmed, with a
 `kind` (`runtime_declaration_not_applied`, `runtime_family_unsupported`,
-`opaque_entrypoint`, `dependency_preparation_unknown`,
-`upstream_job_not_found`, `test_scope_undetermined` or
-`imported_command_review`), `check`, `subject`, `source`, optional `declared`
+`opaque_entrypoint`, `dependency_preparation_unknown` or
+`test_scope_undetermined`), `check`, `subject`, `source`, optional `declared`
 value and `detail`. A `test_scope_undetermined` item has no `check`: it names
 tests that no proposed check runs, and it stays in previews of the saved
 configuration until you add, remove or edit a check. The same item produces the
-configuration comment and preview note, and selected import candidates carry
-it as `unresolved`. `environment.status` is `ready` only when the runner is
+configuration comment and preview note. `environment.status` is `ready` only when the runner is
 compatible and nothing is unresolved; otherwise it is `review_required`, while
 `runtime_status` keeps describing runner compatibility. Human output ends with
 a `readiness:` line, and guided setup restates it before offering the first
 run, which is how unresolved items are confirmed.
 
-Choose a numeric runtime explicitly with `readyci setup --candidate ID --runtime node=24`
-to replace a workflow's `lts/*` or other untranslated selector. Setup discloses
-this as a user-selected pin and preserves source compatibility constraints.
-Repeat `--runtime` for supported workflow declarations of `node`, `go`,
-`python`, `java`, `ruby`, or `pnpm`. Values must be numeric versions or series. Numeric
-workflow requirements are intersected with the choice; a conflicting choice,
-an unused choice, unsupported action inputs and sequential runtime changes
-still stop setup. Preview first with `--preview --json`, then use the same flags
-with `--write-config` to save the selected workflow. Existing
-configuration requires `--force` to regenerate it.
-
-Root Make targets retain their exact Makefile, while nested
-targets are offered only as component imports. Setup does not read Make recipes
+Root Make targets retain their exact Makefile. A nested target is never
+proposed. Setup does not read Make recipes
 or repository scripts: a selected Make target gets a `Runtime review:` comment
 and an `opaque_entrypoint` item, because its runtimes and dependency preparation
 are unconfirmed until it runs. Declare them with `runtime_requirements`,

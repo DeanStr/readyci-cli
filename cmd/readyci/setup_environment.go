@@ -145,10 +145,10 @@ func reconcileSetupEnvironment(options setupOptions, cfg config.ProjectConfig, r
 			}
 		}
 		environment.RuntimeRequirements = preflightapi.CloneRuntimeRequirements(plan.Options.RuntimeRequirements)
-		commands, environment.Requirements, environment.Unresolved = setupPlanReview(root, cfg, *plan, report.ImportScope, len(dependencies) > 0)
+		commands, environment.Requirements, environment.Unresolved = setupPlanReview(root, cfg, *plan, len(dependencies) > 0)
 		for _, dep := range dependencies {
 			// Each installer has its own source view and sealed requirements.
-			_, _, items := setupPlanReview(root, cfg, dep.Plan, nil, false)
+			_, _, items := setupPlanReview(root, cfg, dep.Plan, false)
 			environment.Unresolved = mergeSetupUnresolved(environment.Unresolved, items)
 		}
 	}
@@ -293,7 +293,7 @@ func (environment *setupEnvironmentReport) checkCapability(ctx context.Context, 
 	}
 }
 
-func setupPlanReview(root string, cfg config.ProjectConfig, plan checkRunPlan, scope *setupImportScope, hasDependencies bool) ([]string, []setupRuntimeRequirement, []setupUnresolvedItem) {
+func setupPlanReview(root string, cfg config.ProjectConfig, plan checkRunPlan, hasDependencies bool) ([]string, []setupRuntimeRequirement, []setupUnresolvedItem) {
 	// Native prepare, the main command and post share a shell. Steps inherit
 	// preparation in separate shells. Cleanup starts at the workspace root.
 	var commands, tests []string
@@ -517,18 +517,15 @@ func setupPlanReview(root string, cfg config.ProjectConfig, plan checkRunPlan, s
 		})
 	}
 	packageItems := setupPackageConfigReview(root, plan, inspection.packageConfigs, inspection.yarnLinkDirectories...)
-	items := mergeSetupUnresolved(
-		setupImportedWorkflowUnresolved(root, cfg.Checks[plan.Name], plan.Name, scope, plan.Options.RuntimeRequirements),
-		setupUnresolvedForCheck(mergeSetupUnresolved(
-			setupPythonDependencyReview(root, tests, plan.Options.PrepareCommands, hasDependencies),
-			setupPythonJobReview(root, plan.Options.Command, plan.Options.PrepareCommands),
-			declaredItems, scopeItems,
-			packageItems,
-			setupStagedDeclarationReview(root, plan, inspection.sourcePaths, packageItems),
-			unsealed,
-			setupOpaqueEntrypoints(root, commands),
-		), plan.Name),
-	)
+	items := setupUnresolvedForCheck(mergeSetupUnresolved(
+		setupPythonDependencyReview(root, tests, plan.Options.PrepareCommands, hasDependencies),
+		setupPythonJobReview(root, plan.Options.Command, plan.Options.PrepareCommands),
+		declaredItems, scopeItems,
+		packageItems,
+		setupStagedDeclarationReview(root, plan, inspection.sourcePaths, packageItems),
+		unsealed,
+		setupOpaqueEntrypoints(root, commands),
+	), plan.Name)
 	if plan.Options.Container != "" {
 		for i := range items {
 			items[i].describeJobContainerRuntime(plan.Options.Container)
@@ -558,51 +555,6 @@ func setupSavedScopeReview(root string, cfg config.ProjectConfig) []setupUnresol
 	return items
 }
 
-// setupImportedWorkflowUnresolved returns what the upstream job a check stands
-// for declares but the check does not apply. Everything else is derived from
-// the check itself. A check names its job in imported_from, whether setup
-// imported it or someone translated the job by hand. The job is re-read on
-// every preview instead of being saved, so a proposal and its saved
-// configuration report the same items and a changed workflow reports its
-// current ones.
-func setupImportedWorkflowUnresolved(root string, check config.CheckConfig, name string, scope *setupImportScope, requirements map[string]string) []setupUnresolvedItem {
-	imported := check.ImportedFrom
-	if scope == nil && imported == nil {
-		return nil // The check names no upstream job.
-	}
-	// The check runs its own commands, whatever the workflow says today.
-	commands := setupCheckCommandReview(name, check.Command, check.Steps, check.Docker != nil && *check.Docker, check.Container != "")
-	if scope != nil {
-		// The configuration is this run's import proposal; its candidate was
-		// just analyzed with the same runtime pins.
-		selected := scope.Selected
-		return mergeSetupUnresolved(setupImportedJobUnresolved(selected, selected.RuntimePins, requirements, name), commands, setupUnresolvedForCheck(setupPublishAccessReview(selected), name))
-	}
-	// Re-read without the recorded pins: each pin is checked against the
-	// check below instead of being trusted.
-	for _, candidate := range setupImportCandidates(root, "", nil) {
-		if candidate.ID == imported.Candidate {
-			items := mergeSetupUnresolved(setupImportedJobUnresolved(candidate, imported.RuntimePins, requirements, name), commands)
-			// What the job is able to publish is a fact about the import.
-			// It stands while the check is still the one the import
-			// generates. An edited command is the owner's.
-			generated, _ := setupImportedProposal(root, setupOptions{Profile: "remote-ci"}, "generated", candidate)
-			if setupSavedChecksMatch(map[string]config.CheckConfig{setupImportCheckName(candidate): check}, generated) {
-				items = mergeSetupUnresolved(items, setupUnresolvedForCheck(setupPublishAccessReview(candidate), name))
-			}
-			return items
-		}
-	}
-	// The workflow or job is gone, was renamed, no longer looks like a
-	// verification job, or the ID was never right. The check still runs exactly
-	// as written, so this is a review item rather than a failure. Staying
-	// silent would let a stale or mistyped ID switch the comparison off.
-	return mergeSetupUnresolved(setupUnresolvedForCheck([]setupUnresolvedItem{{
-		Kind: setupUnresolvedUpstreamJobNotFound, Subject: imported.Candidate, Source: "checks." + name + ".imported_from.candidate",
-		Detail: "checks." + name + ".imported_from names " + strconv.Quote(imported.Candidate) + ", which matches no current import candidate, so the job's runtime declarations are not compared with this check. Set it to an import candidate ID from readyci setup --preview --import github-actions --json, or remove imported_from when the check no longer stands for an upstream job.",
-	}}, name), commands)
-}
-
 // setupSavedChecksMatch reports whether the saved checks are the ones in a
 // configuration setup generates today: the same names, each with the same
 // command and steps. Proposal-time review items stand while this holds. Once
@@ -618,50 +570,6 @@ func setupSavedChecksMatch(saved map[string]config.CheckConfig, generated string
 		}
 	}
 	return true
-}
-
-// setupImportedJobUnresolved compares an import candidate's runtime
-// declarations with the runtime requirements the check actually carries.
-//
-// A selector setup cannot translate, such as setup-node lts/*, stays
-// unresolved unless the user pinned that runtime and the check's requirement
-// still applies the pin. The pin is needed because a repository declaration
-// such as package.json engines can give a pinned and an unpinned import the
-// same requirement. A declaration setup does translate is unresolved when the
-// check's requirement does not imply it, for example after the workflow moves
-// to a new version once the configuration is saved.
-func setupImportedJobUnresolved(candidate repoImportCandidate, pins, requirements map[string]string, check string) []setupUnresolvedItem {
-	var items []setupUnresolvedItem
-	// An inferred requirement can hide the version files that conflicted
-	// during generation. The current candidate was inspected independently
-	// of the saved check, so retain its conflicts while that choice stands.
-	for _, item := range candidate.Unresolved {
-		if item.conflictsWith != "" && item.conflictsWith == requirements[item.Subject] && pins[item.Subject] != item.conflictsWith {
-			items = append(items, item)
-		}
-	}
-	for _, item := range candidate.WorkflowUnresolved {
-		if pin := pins[item.Subject]; item.Kind == setupUnresolvedRuntimeDeclarationNotApplied && pin != "" &&
-			preflightapi.RuntimeRequirementImplies(requirements[item.Subject], pin) {
-			continue
-		}
-		items = append(items, item)
-	}
-	for _, runtime := range sortedStringMapKeys(candidate.RuntimeRequirements) {
-		required, configured := candidate.RuntimeRequirements[runtime], requirements[runtime]
-		if required == "installed" || preflightapi.RuntimeRequirementImplies(configured, required) {
-			continue
-		}
-		sealed := "does not require " + runtime
-		if configured != "" {
-			sealed = "only requires " + strconv.Quote(configured)
-		}
-		items = append(items, setupUnresolvedItem{
-			Kind: setupUnresolvedRuntimeDeclarationNotApplied, Subject: runtime, Source: candidate.ID, Declared: required,
-			Detail: "the imported workflow job declares " + runtime + " " + strconv.Quote(required) + ", but checks." + check + ".runtime_requirements " + sealed + "; add the declaration there or regenerate setup to seal it.",
-		})
-	}
-	return setupUnresolvedForCheck(items, check)
 }
 
 func validateSetupEnvironment(environment *setupEnvironmentReport) error {

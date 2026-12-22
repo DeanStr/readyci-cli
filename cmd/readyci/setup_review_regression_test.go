@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,50 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/DeanStr/readyci-cli/pkg/config"
 	"github.com/DeanStr/readyci-cli/pkg/preflightapi"
 )
-
-func TestSetupWorkflowInventoryDoesNotPredictTestExecution(t *testing.T) {
-	for _, body := range []string{"echo TODO", "vitest run", "npm --workspace $TARGET test"} {
-		root := t.TempDir()
-		writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"scripts":{"test":"`+body+`"}}`)
-		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ci.yml"), "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n")
-		candidates := setupImportCandidates(root, "github-actions")
-		data, err := json.Marshal(candidates)
-		if err != nil || len(candidates) != 1 || strings.Contains(string(data), "test_entrypoint") || !strings.Contains(candidates[0].Command, "npm test") {
-			t.Fatalf("unexpected workflow inventory for %q: %s (%v)", body, data, err)
-		}
-	}
-}
-
-func TestSetupWorkflowRuntimeOverridesVersionDefaultsButPreservesEngines(t *testing.T) {
-	for _, engine := range []string{">=22", ">=26"} {
-		t.Run(engine, func(t *testing.T) {
-			root := t.TempDir()
-			writeFileForRepoMapTest(t, filepath.Join(root, "package.json"), `{"scripts":{"test":"node --test"},"engines":{"node":"`+engine+`"}}`)
-			writeFileForRepoMapTest(t, filepath.Join(root, ".nvmrc"), "22.0.0\n")
-			writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/ci.yml"), "jobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/setup-node@v4\n        with:\n          node-version: '24.15.0'\n      - run: npm test\n")
-			template, err := explicitTestTemplate(root, "github-actions:.github/workflows/ci.yml:tests")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if engine == ">=26" {
-				// The workflow's explicit selection is kept; the conflicting
-				// compatibility declaration is disclosed rather than sealed.
-				cfg, err := config.ParseProjectConfig([]byte(template), "proposal")
-				if err != nil || cfg.Checks["tests"].RuntimeRequirements["node"] != "24.15.0" || !strings.Contains(template, `package.json (engines.node) \">=26\" is not emitted as a node runtime requirement (it conflicts`) {
-					t.Fatalf("conflicting compatibility declaration was sealed or hidden: %v\n%s", err, template)
-				}
-				return
-			}
-			cfg, err := config.ParseProjectConfig([]byte(template), "proposal")
-			if err != nil || !preflightapi.RuntimeVersionSatisfies("24.15.0", cfg.Checks["tests"].RuntimeRequirements["node"]) {
-				t.Fatalf("explicit workflow runtime was lost: %v %v", cfg, err)
-			}
-		})
-	}
-}
 
 func TestSetupRuntimeSelectionPreservesCompatibilityAndIntegrityDeclarations(t *testing.T) {
 	root := t.TempDir()

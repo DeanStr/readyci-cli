@@ -10,7 +10,7 @@ import (
 
 // Plain setup inspects root entrypoints only. A workflow job is imported only
 // when it is named with --candidate, however well it appears to fit.
-func TestPlainSetupNeverImportsAWorkflowJob(t *testing.T) {
+func TestPlainSetupNeverChoosesAWorkflowJob(t *testing.T) {
 	const matrix = "on: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        java: [17, 21]\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v4\n        with:\n          java-version: ${{ matrix.java }}\n          distribution: temurin\n      - run: ./gradlew check\n"
 	const python = "on: [push, pull_request]\njobs:\n  tests:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        python: ['3.13', '3.12']\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: ${{ matrix.python }}\n      - run: tox run\n"
 	const node = "on: push\njobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm install\n      - run: pnpm run lint\n      - run: pnpm run typecheck\n      - run: pnpm run test\n"
@@ -20,20 +20,11 @@ func TestPlainSetupNeverImportsAWorkflowJob(t *testing.T) {
 			root := t.TempDir()
 			writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/test.yml"), workflow)
 			report, err := proposeSetupConfig(root, "fixture", options)
-			if err == nil || !strings.Contains(err.Error(), "configuration required") || !strings.Contains(err.Error(), "readyci setup --preview --import github-actions") {
-				t.Fatalf("err = %v, want configuration required with the candidate inventory command", err)
+			if err == nil || !strings.Contains(err.Error(), "configuration required") || !strings.Contains(err.Error(), "Write .readyci.yml") {
+				t.Fatalf("err = %v, want configuration required with the next step", err)
 			}
-			if report.ImportScope != nil || report.ProposedConfig != "" {
-				t.Fatalf("plain setup imported a workflow job: scope=%+v\n%s", report.ImportScope, report.ProposedConfig)
-			}
-			// The explicit paths still list and import the same job.
-			inventory, err := proposeSetupConfig(root, "fixture", setupOptions{Detect: true, Profile: "remote-ci", ImportSource: "github-actions"})
-			if err != nil || inventory.SelectionStatus != "available" || len(inventory.ImportCandidates) != 3 {
-				t.Fatalf("explicit inventory: %+v %v", inventory, err)
-			}
-			selected, err := proposeSetupConfig(root, "fixture", setupOptions{Detect: true, Profile: "remote-ci", ImportCandidate: inventory.ImportCandidates[1].ID})
-			if err != nil || selected.ImportScope == nil || !strings.Contains(selected.ProposedConfig, inventory.ImportCandidates[1].ID) {
-				t.Fatalf("explicit candidate: %+v %v", selected, err)
+			if report.ProposedConfig != "" {
+				t.Fatalf("plain setup proposed a workflow job:\n%s", report.ProposedConfig)
 			}
 		})
 	}
@@ -43,15 +34,15 @@ func TestPlainSetupNeverImportsAWorkflowJob(t *testing.T) {
 		writeFileForRepoMapTest(t, filepath.Join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
 		writeFileForRepoMapTest(t, filepath.Join(root, ".github/workflows/test.yml"), node)
 		report, err := proposeSetupConfig(root, "fixture", options)
-		if err != nil || report.ImportScope != nil {
-			t.Fatalf("plain setup imported a workflow job: scope=%+v err=%v", report.ImportScope, err)
+		if err != nil {
+			t.Fatal(err)
 		}
 		cfg, err := config.ParseProjectConfig([]byte(report.ProposedConfig), "generated")
-		if err != nil || len(cfg.Checks) != 1 || !strings.HasSuffix(cfg.Checks["node"].Command, "pnpm test") || cfg.Checks["node"].ImportedFrom != nil {
+		if err != nil || len(cfg.Checks) != 1 || !strings.HasSuffix(cfg.Checks["node"].Command, "pnpm test") {
 			t.Fatalf("root script proposal changed: %v\n%s", err, report.ProposedConfig)
 		}
 		if strings.Contains(report.ProposedConfig, "pnpm run lint") || !strings.Contains(report.ProposedConfig, setupLocalScope) {
-			t.Fatalf("workflow commands were imported, or the workflow was not reported as outside the scope:\n%s", report.ProposedConfig)
+			t.Fatalf("workflow commands were proposed, or the workflow was not reported as outside the scope:\n%s", report.ProposedConfig)
 		}
 	})
 }
@@ -65,8 +56,8 @@ func TestPlainSetupReportsConfigurationRequiredForWorkflowOnlyRepository(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.SelectionStatus != "configuration_required" || !strings.Contains(report.SelectionReason, "readyci setup --preview --import github-actions") ||
-		report.ImportScope != nil || report.ProposedConfig != "" || report.Check != "" || len(report.ImportCandidates) != 0 {
+	if report.SelectionStatus != "configuration_required" || !strings.Contains(report.SelectionReason, "Write .readyci.yml") ||
+		report.ProposedConfig != "" || report.Check != "" {
 		t.Fatalf("plain setup did not stop at configuration_required: %+v", report)
 	}
 }
@@ -130,7 +121,7 @@ func setupPlanReviewForCommand(t *testing.T, root, command string) ([]setupRunti
 	var plan checkRunPlan
 	plan.Name = "test"
 	plan.Options.Command = command
-	_, requirements, items := setupPlanReview(root, config.ProjectConfig{}, plan, nil, false)
+	_, requirements, items := setupPlanReview(root, config.ProjectConfig{}, plan, false)
 	return requirements, items
 }
 
