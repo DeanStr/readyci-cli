@@ -34,7 +34,7 @@ func analyzeRemoteRunFailure(result remoteRunResult, err error, command string) 
 		}
 		analysis := preflightapi.RunFailureAnalysis{
 			Classification: strings.TrimSpace(result.Classification),
-			Confidence:     0.9,
+			Confidence:     hostedClassificationConfidence(strings.TrimSpace(result.Classification)),
 			Retryable:      result.Retryable,
 			AgentAction:    defaultString(strings.TrimSpace(result.AgentAction), actionForClassification(result.Classification)),
 			Summary:        summary,
@@ -63,6 +63,24 @@ func analyzeRemoteRunFailure(result remoteRunResult, err error, command string) 
 	status := defaultString(result.Status, runFailureStatusFromError(err))
 	exitCode := runFailureExitCode(result, status)
 	return localAnalyzeRunFailureWithNetworkMode(status, command, exitCode, result.Events, result.FailureReason, result.NetworkMode)
+}
+
+// hostedClassificationConfidence is the confidence to report for a label the
+// service chose, which arrives without one. A label the service read from the
+// command's output is a judgement; the others follow from the run's status or
+// from a reason the service recorded.
+func hostedClassificationConfidence(kind string) float64 {
+	switch kind {
+	case preflightapi.ClassificationTestFailed, preflightapi.ClassificationLintFailed,
+		preflightapi.ClassificationBuildFailed, preflightapi.ClassificationTypecheckFailed,
+		preflightapi.ClassificationDependencyDownloadFailed, preflightapi.ClassificationDependencySetupFailed,
+		preflightapi.ClassificationEnvironmentSetupFailed, preflightapi.ClassificationServiceSetupFailed,
+		preflightapi.ClassificationAuthMissing, preflightapi.ClassificationAuthForbidden,
+		preflightapi.ClassificationNetworkNotAllowed, preflightapi.ClassificationConfigInvalid,
+		preflightapi.ClassificationInternalError:
+		return 0.7
+	}
+	return 0.9
 }
 
 func runFailureExitCode(result remoteRunResult, status string) *int {

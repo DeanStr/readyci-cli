@@ -359,7 +359,28 @@ func syncDryRunWarnings(report syncDryRunReport, manifest syncbundle.Manifest) [
 	if warning := formatTrackedSecretWarning(trackedSecrets); warning != "" {
 		warnings = append(warnings, warning)
 	}
+	if warning := formatOmittedTrackedWarning(report.OmittedTrackedFiles); warning != "" {
+		warnings = append(warnings, warning)
+	}
 	return warnings
+}
+
+// formatOmittedTrackedWarning says which committed files the remote workspace
+// will lack and how to send one that a default rule leaves out. A job that
+// reads such a file otherwise fails for a reason its own output does not give.
+func formatOmittedTrackedWarning(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	sample := append([]string(nil), paths...)
+	sort.Strings(sample)
+	const sampleLimit = 5
+	first := ""
+	if len(sample) > sampleLimit {
+		sample, first = sample[:sampleLimit], fmt.Sprintf("first %d: ", sampleLimit)
+	}
+	return fmt.Sprintf("%d committed file(s) left out of the upload by sync rules (%s%s); the remote workspace will not have them. To upload one that holds no secret, such as .env.test, list its path and SHA-256 under sync.reviewed_fixtures",
+		len(paths), first, strings.Join(sample, ", "))
 }
 
 func formatTrackedSecretWarning(paths []string) string {

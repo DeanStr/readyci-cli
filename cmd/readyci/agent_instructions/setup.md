@@ -51,6 +51,10 @@ checks:
   Keep fail-fast jobs fail-fast.
 - Declare Node and pnpm, preserve integrity pins and call pnpm directly.
   Downloading pnpm requires `registry.npmjs.org` even for an offline install.
+- Every Node version on the runner uses one pinned npm, now npm 12, not the
+  npm that Node release ships. When `npm ci` or a test needs the older one,
+  install it in `prepare` with `npm install --prefix /tmp/npm npm@10` and put
+  `/tmp/npm/node_modules/.bin` first on `PATH`.
 - Use the same supported Ruby for Bundler and tests. The CI image includes
   Ruby 3.4. Bundler uses both `rubygems.org` and `index.rubygems.org`.
 - For pip tools, run `python3 -m venv /tmp/readyci-tools` and
@@ -61,6 +65,10 @@ checks:
 - Join the commands of a multi-line command with `&&` or start with `set -e`.
   Otherwise a failed `cd` goes unchecked and the preview reports a dynamic
   working directory instead of the runtime requirements.
+- Committed `.env*` files other than `.env.example` are left out of the
+  upload, and the preview lists them under `omitted_tracked_files`. When the
+  tests read one that holds no secret, list its path and SHA-256 under
+  `sync.reviewed_fixtures`, or set its values in the check's `env`.
 - The workspace disk has about 8 GB free. Send larger build output to `/tmp`,
   for example `CARGO_TARGET_DIR=/tmp/target`, and raise `runner_size` until it
   fits: `/tmp` holds 8, 16, 32 or 64 GiB from `small` to `xlarge`. To keep the

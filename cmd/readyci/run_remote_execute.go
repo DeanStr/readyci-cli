@@ -16,12 +16,8 @@ func printSourceUploadSummary(bundle syncbundlebuild.BuildResult) {
 		}
 		fmt.Fprintf(os.Stderr, "readyci: omitted untracked paths (first %d): %q; run `readyci sync --dry-run` to inspect selection\n", len(sample), sample)
 	}
-	if len(bundle.OmittedTrackedFiles) > 0 {
-		sample := bundle.OmittedTrackedFiles
-		if len(sample) > 5 {
-			sample = sample[:5]
-		}
-		fmt.Fprintf(os.Stderr, "readyci: omitted tracked paths (first %d): %q; these committed files are absent from the remote workspace\n", len(sample), sample)
+	if warning := formatOmittedTrackedWarning(bundle.OmittedTrackedFiles); warning != "" {
+		fmt.Fprintf(os.Stderr, "readyci: warning: %s\n", warning)
 	}
 	report := syncDryRunReport{UntrackedCount: len(bundle.UntrackedFiles), UntrackedFiles: bundle.UntrackedFiles}
 	for _, warning := range syncDryRunWarnings(report, bundle.Manifest) {
