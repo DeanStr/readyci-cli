@@ -699,8 +699,13 @@ func (e RunEvent) DataBytes() ([]byte, error) {
 }
 
 type PostRunEventRequest struct {
-	ClaimToken string   `json:"claim_token,omitempty"`
-	Event      RunEvent `json:"event"`
+	ClaimToken string `json:"claim_token,omitempty"`
+	// DeliverySequence numbers the events a worker repeats after a request it
+	// got no answer to: 1, 2, 3 and so on within one claim, in sending order.
+	// The server stores a numbered event once and accepts its repeat without
+	// storing it again. Zero means the event is sent once and not numbered.
+	DeliverySequence int64    `json:"delivery_sequence,omitempty"`
+	Event            RunEvent `json:"event"`
 }
 
 type FinishRunRequest struct {

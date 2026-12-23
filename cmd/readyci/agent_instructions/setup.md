@@ -51,12 +51,11 @@ checks:
   Keep fail-fast jobs fail-fast.
 - Declare Node and pnpm, preserve integrity pins and call pnpm directly.
   Downloading pnpm requires `registry.npmjs.org` even for an offline install.
-- Every Node version on the runner uses one pinned npm, now npm 12, not the
-  npm that Node release ships. When `npm ci` or a test needs the older one,
-  install it in `prepare` with `npm install --prefix /tmp/npm npm@10` and put
-  `/tmp/npm/node_modules/.bin` first on `PATH`.
+- `npm` is npm 11 on every Node the runner carries: the one Node 24 and 26
+  ship, and on Node 22 in place of its npm 10. To run another installed npm,
+  add it to `runtime_requirements`, such as `npm: "12"`.
 - Use the same supported Ruby for Bundler and tests. The CI image includes
-  Ruby 3.4. Bundler uses both `rubygems.org` and `index.rubygems.org`.
+  Ruby 4.0. Bundler uses both `rubygems.org` and `index.rubygems.org`.
 - For pip tools, run `python3 -m venv /tmp/readyci-tools` and
   `. /tmp/readyci-tools/bin/activate` in `prepare` before invoking `python`.
 - `prepare` shares a shell with the command. Run scripts that call `exit` in
